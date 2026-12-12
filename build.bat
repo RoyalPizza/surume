@@ -25,7 +25,8 @@ mkdir %OBJ%
 
 set IMGUI=third-party\imgui
 set TOML=third-party\tomlc17\src
-set INCLUDES=/I src /I %IMGUI% /I %IMGUI%\backends /I %TOML%
+rem Third-party headers are external: their warnings can't fail our /WX build
+set INCLUDES=/I src /external:W0 /external:I %IMGUI% /external:I %IMGUI%\backends /external:I %TOML%
 set DEFINES=/DUNICODE /D_UNICODE
 
 if "%1"=="release" (

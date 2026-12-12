@@ -12,7 +12,7 @@ Each task has a permanent ID: a group letter and a number, like `G3`. New tasks 
 | `A` | App bugs | A5 |
 | `F` | Features | F25 |
 | `I` | Improvements | I9 |
-| `C` | Chores (repo, build, structure) | C6 |
+| `C` | Chores (repo, build, structure) | C7 |
 
 ## Next
 
@@ -84,7 +84,7 @@ Working notes:
 - [ ] F21 Branch graph in History.
 - [ ] F22 GitHub (or other host) integration: sign-in, browse repositories, pull requests.
 - [ ] F23 Syntax highlighting, side-by-side and word-level diffs.
-- [ ] F24 Themes.
+- [ ] F24 **Themes** per `dev-standards/themes/themes.md`: Matsuri by default, Graphite, Daylight and Washi selectable in Settings and saved by key. Replaces the current System/Light/Dark setting built on ImGui's stock styles.
 
 ## Improvements
 
@@ -106,5 +106,6 @@ Working notes:
 - [x] C3 **Tidy the layout.** Docs in `docs/`, lowercase snake_case source files, `.hpp` headers, debug log in `%APPDATA%\Surume`.
 - [x] C4 **Merge modules.** `app` and `platform_win32` folded into `main.cpp`; `ui` renamed to `gui`.
 - [x] C5 **Convert `src/` to `dev-standards/cpp/cpp.md`.** snake_case with module prefixes, no namespaces, Allman braces, named constants, no lambdas, iostreams or member functions, `bool` plus out-parameter error handling, `/W4 /WX`.
+- [x] C6 **Standards audit.** No AI attribution (`CLAUDE.md`, `.claude/settings.json`, history rewritten), build artifacts out of git and history, third-party headers as `/external:I`, documented the no-`build.sh` and open-log-file exceptions.
 - [x] G6 **Fix `git.cpp` command and parsing bugs** (with the conversion): `CreateProcessW` with UTF-8 to UTF-16 conversion, Windows command-line quoting rules (backslashes, quotes, empty arguments), `git status --porcelain -z` (renames as new/old, no quoted paths), and `-c core.quotepath=false` on every command. Verified against a throwaway repo with a non-ASCII path, a non-ASCII file name with spaces and quotes, a rename, and a commit message with backslashes, quotes and emoji.
 - [x] U8 **Fix branch picker iterating a list it replaces.** Checking out a branch refreshed `state.branches` while the picker was looping over it.

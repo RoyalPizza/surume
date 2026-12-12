@@ -934,7 +934,8 @@ static FileBadge file_badge(const FileStatus& file)
     FileBadge badge;
     if (file.is_conflicted)
     {
-        badge = { '!', palette->conflicted, "Conflicted: finish the merge in an editor or terminal" };
+        badge = { '!', palette->conflicted,
+                  "Conflicted: finish the merge in an editor or terminal" };
     }
     else if (file.index_status == '?' && file.worktree_status == '?')
     {

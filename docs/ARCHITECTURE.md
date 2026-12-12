@@ -9,11 +9,11 @@
 
 ## Engineering Principles
 
-- Follow `dev-standards/cpp/cpp.md`: C-style C++ with plain structs and free functions, module prefixes (`git_get_status`), snake_case, Allman braces, no lambdas or member functions, failures returned as `bool` with out parameters, `/W4 /WX`. Project overrides: `.hpp` headers, build output in `bin/` and `obj/`.
+- Follow `dev-standards/cpp/cpp.md`: C-style C++ with plain structs and free functions, module prefixes (`git_get_status`), snake_case, Allman braces, no lambdas or member functions, failures returned as `bool` with out parameters, `/W4 /WX`. Exceptions to the standard: no `build.sh` (Windows only), and the debug log keeps its `FILE*` open for the whole run in `log.cpp` instead of reopening it on every write.
 - **Performance is a feature.** Design against the targets in `DESIGN.md`. Nothing slow runs on the UI thread, nothing is drawn that isn't visible, and nothing is redrawn when nothing changed.
 - Prefer code that is easy to step through in a debugger.
 - Keep modules split by responsibility without a framework layer. Use Dear ImGui directly.
-- Fixed, application-owned panels; no docking. Vanilla ImGui styling, with hardcoded colors only for semantic Git states.
+- Fixed, application-owned panels; no docking. Vanilla ImGui styling for now, with hardcoded colors only for semantic Git states; the dev-standards themes (Matsuri default) are F24.
 - Prefer machine-readable Git output (`--porcelain`, `-z`, `--format`) over parsing human-oriented text.
 - Store preferences under `%APPDATA%\Surume`, never inside repositories. Never store credentials; rely on Git's credential helpers.
 - Ship a single executable. Embed small assets (fonts, icon) at build time.
