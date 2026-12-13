@@ -14,13 +14,6 @@ enum class NavMode
     HISTORY,
 };
 
-enum class ThemeMode
-{
-    SYSTEM, // follow Windows' app mode
-    LIGHT,
-    DARK,
-};
-
 enum class BranchLocation
 {
     LOCAL,
@@ -104,7 +97,7 @@ struct AppSettings
     std::string default_open_directory;
     bool is_auto_fetch_enabled = false;
     int auto_fetch_interval_minutes = 15;
-    ThemeMode theme_mode = ThemeMode::SYSTEM;
+    std::string theme = "matsuri"; // a key from theme.cpp; unknown keys fall back to Matsuri
 };
 
 // A loaded diff, split into lines for drawing.
@@ -163,6 +156,31 @@ struct Request
     bool flag = false;
 };
 
+// Minimize, maximize (or restore) and close, drawn by the GUI at the right of the title row.
+enum class WindowButton
+{
+    NONE,
+    MINIMIZE,
+    MAXIMIZE,
+    CLOSE,
+};
+
+constexpr int WINDOW_BUTTON_COUNT = 3;
+
+// The title row: the menu bar, drawn where Windows' title bar was. main.cpp sets the window's
+// side before each frame; the GUI writes the layout, in client pixels, for main.cpp's hit tests.
+struct TitleBar
+{
+    void* icon_texture = nullptr; // the app icon as an ImTextureID, or null
+    bool is_maximized = false;
+    WindowButton hovered = WindowButton::NONE;
+
+    float height = 0.0f;
+    float menus_end = 0.0f; // the icon and the menus end here; the rest drags the window
+    float buttons_start = 0.0f;
+    float button_width = 0.0f;
+};
+
 struct AppState
 {
     // Active repository (written by main.cpp when an open-repository job succeeds)
@@ -219,4 +237,6 @@ struct AppState
 
     // Last error shown to the user; empty when there is nothing to show
     std::string status_message;
+
+    TitleBar title_bar;
 };

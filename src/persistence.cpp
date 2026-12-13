@@ -47,11 +47,11 @@ static bool parse_toml_file(const std::string& path, toml_result_t& toml)
     }
 
     std::string text;
-    char buf[READ_CHUNK_SIZE];
+    char chunk[READ_CHUNK_SIZE];
     size_t read_count = 0;
-    while ((read_count = fread(buf, 1, sizeof(buf), file)) > 0)
+    while ((read_count = fread(chunk, 1, sizeof(chunk), file)) > 0)
     {
-        text.append(buf, read_count);
+        text.append(chunk, read_count);
     }
     fclose(file);
 
@@ -159,18 +159,10 @@ static void load_settings(AppState& state, const std::string& path)
         state.settings.auto_fetch_interval_minutes = (int)interval.u.int64;
     }
 
-    // Anything else, including a missing value, keeps following Windows
     toml_datum_t theme = toml_get(toml.toptab, "theme");
     if (theme.type == TOML_STRING)
     {
-        if (strcmp(theme.u.s, "light") == 0)
-        {
-            state.settings.theme_mode = ThemeMode::LIGHT;
-        }
-        else if (strcmp(theme.u.s, "dark") == 0)
-        {
-            state.settings.theme_mode = ThemeMode::DARK;
-        }
+        state.settings.theme = theme.u.s;
     }
 
     LOG_INFO("persistence: settings loaded");
@@ -199,20 +191,6 @@ static bool save_repositories(const AppState& state, const std::string& path)
     return true;
 }
 
-static const char* theme_name(ThemeMode mode)
-{
-    switch (mode)
-    {
-        case ThemeMode::SYSTEM:
-            return "system";
-        case ThemeMode::LIGHT:
-            return "light";
-        case ThemeMode::DARK:
-            return "dark";
-    }
-    return "system";
-}
-
 static bool save_settings(const AppState& state, const std::string& path)
 {
     FILE* file = open_file(path, L"w");
@@ -230,34 +208,34 @@ static bool save_settings(const AppState& state, const std::string& path)
     fprintf(file, "auto_fetch_enabled      = %s\n",
         settings.is_auto_fetch_enabled ? "true" : "false");
     fprintf(file, "auto_fetch_interval_min = %d\n", settings.auto_fetch_interval_minutes);
-    fprintf(file, "theme                   = \"%s\"\n", theme_name(settings.theme_mode));
+    fprintf(file, "theme                   = \"%s\"\n", escape_toml(settings.theme).c_str());
     fclose(file);
     return true;
 }
 
-void persistence_load(AppState& state, const std::string& dir)
+void persistence_load(AppState& state, const std::string& directory)
 {
-    if (dir.empty())
+    if (directory.empty())
     {
-        LOG_WARN("persistence_load: no app data dir");
+        LOG_WARN("persistence_load: no app data directory");
         return;
     }
 
-    LOG_INFO("persistence_load from '%s'", dir.c_str());
-    load_repositories(state, dir + "repositories.toml");
-    load_settings(state, dir + "settings.toml");
+    LOG_INFO("persistence_load from '%s'", directory.c_str());
+    load_repositories(state, directory + "repositories.toml");
+    load_settings(state, directory + "settings.toml");
 }
 
-bool persistence_save(const AppState& state, const std::string& dir)
+bool persistence_save(const AppState& state, const std::string& directory)
 {
-    if (dir.empty())
+    if (directory.empty())
     {
-        LOG_WARN("persistence_save: no app data dir");
+        LOG_WARN("persistence_save: no app data directory");
         return false;
     }
 
-    LOG_INFO("persistence_save to '%s'", dir.c_str());
-    bool is_repositories_saved = save_repositories(state, dir + "repositories.toml");
-    bool is_settings_saved = save_settings(state, dir + "settings.toml");
+    LOG_INFO("persistence_save to '%s'", directory.c_str());
+    bool is_repositories_saved = save_repositories(state, directory + "repositories.toml");
+    bool is_settings_saved = save_settings(state, directory + "settings.toml");
     return is_repositories_saved && is_settings_saved;
 }

@@ -4,6 +4,7 @@
 #include "log.hpp"
 #include "model.hpp"
 #include "persistence.hpp"
+#include "theme.hpp"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
@@ -19,6 +20,7 @@
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -30,6 +32,10 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg
 
 constexpr int INITIAL_WIDTH = 1280;
 constexpr int INITIAL_HEIGHT = 800;
+constexpr float MIN_WINDOW_HEIGHT = 300.0f; // at 100%
+constexpr float TOP_RESIZE_BAND = 4.0f;     // pixels at the top of the title row that resize
+constexpr int TITLE_ICON_SIZE = 64;         // pixels of the icon texture; drawn scaled down
+constexpr WORD TITLE_ICON_BITS_PER_PIXEL = 32; // BGRA
 constexpr UINT SWAP_CHAIN_BUFFER_COUNT = 2;
 constexpr UINT REFRESH_RATE = 60;
 constexpr int HEARTBEAT_FRAMES = 600;
@@ -42,14 +48,14 @@ constexpr int ACTIVE_FRAMES = 3;                  // frames drawn after an event
 constexpr DWORD CURSOR_BLINK_MILLISECONDS = 400; // redraw rate while a text field is focused
 constexpr DWORD HOVER_POLL_MILLISECONDS = 100;   // redraw rate while hovering, for tooltips
 constexpr float BASE_DPI = 96.0f;
-constexpr float UI_FONT_SIZE = 16.0f; // also used for the monospace diff font
+constexpr float UI_FONT_SIZE = 17.0f; // also used for the monospace diff font
 constexpr const wchar_t* UI_FONT_FILE = L"segoeui.ttf";
 constexpr const wchar_t* MONO_FONT_FILE = L"consola.ttf";
-constexpr const wchar_t* CJK_FONT_FILE = L"msyh.ttc"; // merged into both for CJK glyphs
-constexpr const wchar_t* PERSONALIZE_KEY =
-    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-constexpr const wchar_t* APPS_USE_LIGHT_THEME_VALUE = L"AppsUseLightTheme";
-constexpr const wchar_t* THEME_CHANGE_SETTING = L"ImmersiveColorSet"; // WM_SETTINGCHANGE lparam
+constexpr const wchar_t* JAPANESE_FONT_FILE = L"YuGothR.ttc"; // merged in for CJK glyphs
+constexpr const wchar_t* TEXTBOOK_FONT_FILE = L"UDDigiKyokashoN-R.ttc";
+constexpr int TEXTBOOK_FACE = 1; // NP, the proportional face; face 0 is monospaced
+// The textbook font draws \ as a yen sign and ~ as an overline; Segoe UI supplies those two
+constexpr ImWchar TEXTBOOK_EXCLUDED_GLYPHS[] = { 0x5C, 0x5C, 0x7E, 0x7E, 0 };
 
 struct Window
 {
@@ -68,13 +74,53 @@ struct Window
     int pending_height = 0;
     float dpi_scale = 1.0f;
     float pending_dpi_scale = 0.0f; // non-zero when the window moved to a monitor with another DPI
-    ThemeMode theme_mode = ThemeMode::SYSTEM;
-    bool is_dark_mode = false;
-    bool has_pending_theme_change = false; // the setting or Windows' app mode may have changed
+    // The title row as the GUI last drew it, for WM_NCHITTEST, and the window button under the
+    // mouse. The buttons are Windows' own hit-test codes, so their clicks come as non-client
+    // mouse messages.
+    TitleBar title_bar;
+    WindowButton hovered_button = WindowButton::NONE;
+    WindowButton pressed_button = WindowButton::NONE;
+    ID3D11ShaderResourceView* icon_texture = nullptr;
+    Theme theme = DEFAULT_THEME;
+    std::string theme_setting;             // the settings key behind theme, to spot changes
+    bool has_pending_theme_change = false; // the theme setting changed
+};
+
+#ifdef SURUME_DEBUG
+// Debug builds take --screenshot <file.bmp> [--theme <key>] [--select <path>]: draw this many
+// frames (so the repository loads and the UI settles), save the last one, and quit. --select
+// opens that changed file's diff once the repository has loaded. Works while the PC is
+// locked, when screen capture only sees a blank window.
+constexpr int SCREENSHOT_FRAMES = 90;
+constexpr WORD BMP_SIGNATURE = 0x4D42; // "BM"
+constexpr WORD BMP_BITS_PER_PIXEL = 32;
+
+struct DebugOptions
+{
+    std::string screenshot_path; // empty: run normally
+    std::string theme;           // empty: the theme from settings
+    std::string select_path;     // empty: no file selected
+};
+#endif
+
+// A font file read once and shared by every font that uses it (the atlas doesn't own it)
+struct FontFile
+{
+    const wchar_t* name = nullptr;
+    std::vector<char> data; // empty if the file is missing
 };
 
 // Single window; window_proc needs to reach it
 static Window main_window;
+
+// Indexed by ThemeFont: the UI font each theme uses
+static ImFont* theme_fonts[THEME_FONT_COUNT] = {};
+
+// Alive until the atlas is destroyed in window_shutdown
+static FontFile segoe_file = { .name = UI_FONT_FILE };
+static FontFile mono_file = { .name = MONO_FONT_FILE };
+static FontFile japanese_file = { .name = JAPANESE_FONT_FILE };
+static FontFile textbook_file = { .name = TEXTBOOK_FONT_FILE };
 
 // -------------------------------------------------------------------------
 // Text conversion
@@ -112,6 +158,11 @@ static std::vector<wchar_t> to_wide(const std::string& text)
 // Window and D3D11
 // -------------------------------------------------------------------------
 
+static LRESULT calculate_client_area(HWND hwnd, WPARAM wparam, LPARAM lparam);
+static LRESULT title_hit_test(HWND hwnd, LPARAM lparam);
+static WindowButton window_button_from_hit(WPARAM hit);
+static void press_window_button(HWND hwnd, WindowButton button);
+
 static LRESULT WINAPI window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam))
@@ -121,6 +172,70 @@ static LRESULT WINAPI window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
 
     switch (msg)
     {
+        case WM_NCCALCSIZE:
+            return calculate_client_area(hwnd, wparam, lparam);
+
+        case WM_NCHITTEST:
+            return title_hit_test(hwnd, lparam);
+
+        // Left to DefWindowProc, the window buttons' messages would draw old-style buttons
+        case WM_NCMOUSEMOVE:
+        {
+            main_window.hovered_button = window_button_from_hit(wparam);
+            if (main_window.pressed_button != main_window.hovered_button)
+            {
+                main_window.pressed_button = WindowButton::NONE;
+            }
+            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE | TME_NONCLIENT, hwnd, 0 };
+            TrackMouseEvent(&track);
+            break;
+        }
+
+        case WM_NCMOUSELEAVE:
+        case WM_MOUSEMOVE:
+            main_window.hovered_button = WindowButton::NONE;
+            main_window.pressed_button = WindowButton::NONE;
+            break;
+
+        case WM_NCLBUTTONDOWN:
+        case WM_NCLBUTTONDBLCLK:
+            if (window_button_from_hit(wparam) != WindowButton::NONE)
+            {
+                main_window.pressed_button = window_button_from_hit(wparam);
+                return 0;
+            }
+            break;
+
+        case WM_NCLBUTTONUP:
+        {
+            WindowButton button = window_button_from_hit(wparam);
+            if (button == WindowButton::NONE)
+            {
+                break;
+            }
+            if (main_window.pressed_button == button)
+            {
+                press_window_button(hwnd, button);
+            }
+            main_window.pressed_button = WindowButton::NONE;
+            return 0;
+        }
+
+        case WM_GETMINMAXINFO:
+        {
+            // Wide enough for the menus and the window buttons side by side
+            MINMAXINFO* info = (MINMAXINFO*)lparam;
+            const TitleBar& title = main_window.title_bar;
+            RECT frame = { 0, 0, 0, 0 };
+            AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(hwnd));
+            LONG width = (LONG)(title.menus_end + WINDOW_BUTTON_COUNT * title.button_width) +
+                (frame.right - frame.left);
+            LONG height = (LONG)(MIN_WINDOW_HEIGHT * main_window.dpi_scale);
+            info->ptMinTrackSize.x = std::max(info->ptMinTrackSize.x, width);
+            info->ptMinTrackSize.y = std::max(info->ptMinTrackSize.y, height);
+            return 0;
+        }
+
         case WM_SIZE:
             if (wparam != SIZE_MINIMIZED)
             {
@@ -138,6 +253,15 @@ static LRESULT WINAPI window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                 suggested->right - suggested->left, suggested->bottom - suggested->top,
                 SWP_NOZORDER | SWP_NOACTIVATE);
+
+            // Until the next frame lays the title row out again, hit tests use it rescaled
+            TitleBar& title = main_window.title_bar;
+            float ratio = main_window.pending_dpi_scale / main_window.dpi_scale;
+            title.height *= ratio;
+            title.menus_end *= ratio;
+            title.button_width *= ratio;
+            title.buttons_start = (float)(suggested->right - suggested->left) -
+                WINDOW_BUTTON_COUNT * title.button_width;
             return 0;
         }
 
@@ -146,14 +270,6 @@ static LRESULT WINAPI window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             if ((wparam & 0xfff0) == SC_KEYMENU)
             {
                 return 0;
-            }
-            break;
-
-        case WM_SETTINGCHANGE:
-            // Sent for many settings; this one covers switching Windows between light and dark
-            if (lparam != 0 && wcscmp((const wchar_t*)lparam, THEME_CHANGE_SETTING) == 0)
-            {
-                main_window.has_pending_theme_change = true;
             }
             break;
 
@@ -175,6 +291,258 @@ static LRESULT WINAPI window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
     }
 
     return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+// -------------------------------------------------------------------------
+// Title row: the GUI draws it where Windows' title bar was
+// -------------------------------------------------------------------------
+
+// A maximized window that fills its whole monitor counts as full screen, and an auto-hide
+// taskbar on that monitor would then never slide out: leave it one pixel on its edge.
+static void leave_room_for_taskbar(HWND hwnd, RECT& client)
+{
+    APPBARDATA state = { sizeof(state) };
+    if ((SHAppBarMessage(ABM_GETSTATE, &state) & ABS_AUTOHIDE) == 0)
+    {
+        return;
+    }
+    MONITORINFO monitor = { sizeof(monitor) };
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+    {
+        return;
+    }
+
+    const UINT edges[] = { ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM };
+    for (UINT edge : edges)
+    {
+        APPBARDATA bar = { sizeof(bar) };
+        bar.uEdge = edge;
+        bar.rc = monitor.rcMonitor;
+        if (SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar) == 0)
+        {
+            continue;
+        }
+        switch (edge)
+        {
+            case ABE_LEFT:
+                client.left += 1;
+                break;
+            case ABE_TOP:
+                client.top += 1;
+                break;
+            case ABE_RIGHT:
+                client.right -= 1;
+                break;
+            default:
+                client.bottom -= 1;
+                break;
+        }
+    }
+}
+
+// WM_NCCALCSIZE: the client area covers the title bar; the side and bottom borders stay (they
+// resize, and Windows draws the shadow around them). Maximized, the window's frame hangs off
+// the screen, so the top moves down by the frame's thickness to keep the title row visible.
+static LRESULT calculate_client_area(HWND hwnd, WPARAM wparam, LPARAM lparam)
+{
+    if (!wparam)
+    {
+        return DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam);
+    }
+
+    NCCALCSIZE_PARAMS* parameters = (NCCALCSIZE_PARAMS*)lparam;
+    LONG original_top = parameters->rgrc[0].top;
+    LRESULT result = DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam);
+    if (result != 0)
+    {
+        return result;
+    }
+
+    parameters->rgrc[0].top = original_top;
+    if (IsZoomed(hwnd))
+    {
+        UINT dpi = GetDpiForWindow(hwnd);
+        parameters->rgrc[0].top += GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
+            GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        leave_room_for_taskbar(hwnd, parameters->rgrc[0]);
+    }
+    return 0;
+}
+
+// WM_NCHITTEST: what Windows should do with the mouse at a point. The borders are Windows'
+// own; in the title row the window buttons are Windows' too (so Windows 11 shows its snap
+// layouts on maximize), and the icon and the empty space after the menus drag the window. A
+// thin band at the top resizes, as the title bar did.
+static LRESULT title_hit_test(HWND hwnd, LPARAM lparam)
+{
+    LRESULT hit = DefWindowProcW(hwnd, WM_NCHITTEST, 0, lparam);
+    if (hit != HTCLIENT)
+    {
+        return hit;
+    }
+
+    const TitleBar& title = main_window.title_bar;
+    POINT point = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
+    ScreenToClient(hwnd, &point);
+    float x = (float)point.x;
+    float y = (float)point.y;
+    if (y >= title.height)
+    {
+        return HTCLIENT;
+    }
+
+    RECT client;
+    GetClientRect(hwnd, &client);
+    float band = TOP_RESIZE_BAND * main_window.dpi_scale;
+    if (!IsZoomed(hwnd) && y < band)
+    {
+        if (x < band * 2.0f)
+        {
+            return HTTOPLEFT;
+        }
+        if (x >= (float)client.right - band * 2.0f)
+        {
+            return HTTOPRIGHT;
+        }
+        return HTTOP;
+    }
+
+    if (title.button_width > 0.0f && x >= title.buttons_start)
+    {
+        const LRESULT codes[WINDOW_BUTTON_COUNT] = { HTMINBUTTON, HTMAXBUTTON, HTCLOSE };
+        int index = (int)((x - title.buttons_start) / title.button_width);
+        return codes[std::clamp(index, 0, WINDOW_BUTTON_COUNT - 1)];
+    }
+
+    // The icon and the space after the menus drag the window
+    if (x < title.height || x >= title.menus_end)
+    {
+        return HTCAPTION;
+    }
+    return HTCLIENT;
+}
+
+static WindowButton window_button_from_hit(WPARAM hit)
+{
+    switch (hit)
+    {
+        case HTMINBUTTON:
+            return WindowButton::MINIMIZE;
+        case HTMAXBUTTON:
+            return WindowButton::MAXIMIZE;
+        case HTCLOSE:
+            return WindowButton::CLOSE;
+        default:
+            return WindowButton::NONE;
+    }
+}
+
+static void press_window_button(HWND hwnd, WindowButton button)
+{
+    switch (button)
+    {
+        case WindowButton::NONE:
+            return;
+        case WindowButton::MINIMIZE:
+            ShowWindow(hwnd, SW_MINIMIZE);
+            return;
+        case WindowButton::MAXIMIZE:
+            ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+            return;
+        case WindowButton::CLOSE:
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return;
+    }
+}
+
+// The exe's icon (resource APP_ICON_ID) as a texture for the title row. Returns false and
+// leaves the row without an icon if any step fails.
+static bool create_icon_texture(Window& window)
+{
+    HICON icon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(APP_ICON_ID),
+        IMAGE_ICON, TITLE_ICON_SIZE, TITLE_ICON_SIZE, LR_DEFAULTCOLOR);
+    if (icon == nullptr)
+    {
+        LOG_WARN("title icon: LoadImageW failed: %u", (unsigned)GetLastError());
+        return false;
+    }
+
+    // Draw the icon into a 32-bit top-down DIB to get its pixels with alpha
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = TITLE_ICON_SIZE;
+    info.bmiHeader.biHeight = -TITLE_ICON_SIZE;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = TITLE_ICON_BITS_PER_PIXEL;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(nullptr, screen);
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    bool is_drawn = false;
+    if (bitmap != nullptr && bits != nullptr)
+    {
+        HGDIOBJ old_bitmap = SelectObject(dc, bitmap);
+        is_drawn = DrawIconEx(dc, 0, 0, icon, TITLE_ICON_SIZE, TITLE_ICON_SIZE, 0, nullptr,
+            DI_NORMAL) != 0;
+        SelectObject(dc, old_bitmap);
+    }
+    DestroyIcon(icon);
+
+    std::vector<unsigned char> pixels((size_t)TITLE_ICON_SIZE * TITLE_ICON_SIZE * 4);
+    if (is_drawn)
+    {
+        // BGRA, premultiplied by DrawIconEx; ImGui wants straight RGBA
+        const unsigned char* source = (const unsigned char*)bits;
+        for (size_t i = 0; i < pixels.size(); i += 4)
+        {
+            unsigned char alpha = source[i + 3];
+            pixels[i + 0] = alpha > 0 ? (unsigned char)(source[i + 2] * 255 / alpha) : 0;
+            pixels[i + 1] = alpha > 0 ? (unsigned char)(source[i + 1] * 255 / alpha) : 0;
+            pixels[i + 2] = alpha > 0 ? (unsigned char)(source[i + 0] * 255 / alpha) : 0;
+            pixels[i + 3] = alpha;
+        }
+    }
+    if (bitmap != nullptr)
+    {
+        DeleteObject(bitmap);
+    }
+    DeleteDC(dc);
+    if (!is_drawn)
+    {
+        LOG_WARN("title icon: could not draw the icon");
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC description = {};
+    description.Width = TITLE_ICON_SIZE;
+    description.Height = TITLE_ICON_SIZE;
+    description.MipLevels = 1;
+    description.ArraySize = 1;
+    description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    description.SampleDesc.Count = 1;
+    description.Usage = D3D11_USAGE_IMMUTABLE;
+    description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data = {};
+    data.pSysMem = pixels.data();
+    data.SysMemPitch = TITLE_ICON_SIZE * 4;
+    ID3D11Texture2D* texture = nullptr;
+    HRESULT hr = window.device->CreateTexture2D(&description, &data, &texture);
+    if (FAILED(hr) || texture == nullptr)
+    {
+        LOG_WARN("title icon: CreateTexture2D failed: HRESULT 0x%08X", (unsigned)hr);
+        return false;
+    }
+    hr = window.device->CreateShaderResourceView(texture, nullptr, &window.icon_texture);
+    texture->Release();
+    if (FAILED(hr))
+    {
+        LOG_WARN("title icon: CreateShaderResourceView failed: HRESULT 0x%08X", (unsigned)hr);
+        window.icon_texture = nullptr;
+        return false;
+    }
+    return true;
 }
 
 static bool create_device(Window& window)
@@ -239,106 +607,124 @@ static void destroy_render_target(Window& window)
     }
 }
 
-// Path of a font in the Windows fonts folder as UTF-8, or empty if the file doesn't exist.
-static std::string system_font_path(const wchar_t* file_name)
+// Read a font from the Windows fonts folder into file.data. Returns false if it's missing.
+static bool read_font_file(FontFile& file)
 {
     wchar_t path[MAX_PATH] = {};
     UINT len = GetWindowsDirectoryW(path, MAX_PATH);
     if (len == 0 || len >= MAX_PATH)
     {
-        return "";
+        return false;
     }
     wcscat_s(path, MAX_PATH, L"\\Fonts\\");
-    wcscat_s(path, MAX_PATH, file_name);
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
-    {
-        return "";
-    }
-    return to_utf8(path);
-}
+    wcscat_s(path, MAX_PATH, file.name);
 
-// Add a font, with the CJK font merged in for characters it lacks. Returns false if the main
-// font file is missing; ImGui's built-in font is used instead.
-static bool add_font(const wchar_t* file_name)
-{
-    std::string path = system_font_path(file_name);
-    if (path.empty())
+    FILE* handle = nullptr;
+    if (_wfopen_s(&handle, path, L"rb") != 0 || handle == nullptr)
     {
-        LOG_WARN("font not found: %ls", file_name);
+        LOG_WARN("font not found: %ls", file.name);
         return false;
     }
 
-    ImGuiIO& io = ImGui::GetIO();
-    io.Fonts->AddFontFromFileTTF(path.c_str(), UI_FONT_SIZE);
-    std::string cjk_path = system_font_path(CJK_FONT_FILE);
-    if (!cjk_path.empty())
+    fseek(handle, 0, SEEK_END);
+    long size = ftell(handle);
+    fseek(handle, 0, SEEK_SET);
+    bool is_read = size > 0;
+    if (is_read)
     {
-        ImFontConfig merge;
-        merge.MergeMode = true;
-        io.Fonts->AddFontFromFileTTF(cjk_path.c_str(), UI_FONT_SIZE, &merge);
+        file.data.resize((size_t)size);
+        is_read = fread(file.data.data(), 1, (size_t)size, handle) == (size_t)size;
     }
-    return true;
+    fclose(handle);
+
+    if (!is_read)
+    {
+        LOG_WARN("font could not be read: %ls", file.name);
+        file.data.clear();
+    }
+    return is_read;
 }
 
-// Fonts[0] is the UI font, Fonts[1] the monospace font the GUI uses for diffs.
+// Add a font from a file read by read_font_file, or merge it into the last font added.
+// Returns nullptr if the file is missing.
+static ImFont* add_font(const FontFile& file, int face, const ImWchar* excluded, bool is_merged)
+{
+    if (file.data.empty())
+    {
+        return nullptr;
+    }
+
+    ImFontConfig config;
+    config.FontDataOwnedByAtlas = false;
+    config.FontNo = (ImU32)face;
+    config.GlyphExcludeRanges = excluded;
+    config.MergeMode = is_merged;
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)file.data.data(),
+        (int)file.data.size(), UI_FONT_SIZE, &config);
+}
+
+// Fonts[0] Segoe UI and Fonts[1] the monospace font the GUI uses for diffs, each with Yu
+// Gothic merged in for Japanese and Chinese; then the textbook font, with Segoe UI and Yu
+// Gothic merged in. Falls back to ImGui's built-in font, and Segoe UI for the textbook font.
 static void load_fonts()
 {
-    ImGuiIO& io = ImGui::GetIO();
-    if (!add_font(UI_FONT_FILE))
+    read_font_file(segoe_file);
+    read_font_file(mono_file);
+    read_font_file(japanese_file);
+    read_font_file(textbook_file);
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+
+    ImFont* segoe = add_font(segoe_file, 0, nullptr, false);
+    if (segoe == nullptr)
     {
-        io.Fonts->AddFontDefault();
+        segoe = atlas->AddFontDefault();
     }
-    add_font(MONO_FONT_FILE);
-}
+    add_font(japanese_file, 0, nullptr, true);
 
-// Windows' "Choose your app mode" setting. Light when it can't be read, as Windows defaults.
-static bool is_system_dark_mode()
-{
-    DWORD uses_light_theme = 1;
-    DWORD size = sizeof(uses_light_theme);
-    LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, PERSONALIZE_KEY, APPS_USE_LIGHT_THEME_VALUE,
-        RRF_RT_REG_DWORD, nullptr, &uses_light_theme, &size);
-    return status == ERROR_SUCCESS && uses_light_theme == 0;
-}
-
-static bool resolve_dark_mode(ThemeMode mode)
-{
-    switch (mode)
+    if (add_font(mono_file, 0, nullptr, false) == nullptr)
     {
-        case ThemeMode::SYSTEM:
-            return is_system_dark_mode();
-        case ThemeMode::LIGHT:
-            return false;
-        case ThemeMode::DARK:
-            return true;
+        atlas->AddFontDefault();
     }
-    return is_system_dark_mode();
-}
+    add_font(japanese_file, 0, nullptr, true);
 
-// Reset the style to the window's light or dark mode and scale every size and the fonts
-// for its DPI scale.
-static void apply_style(const Window& window)
-{
-    ImGuiStyle style;
-    if (window.is_dark_mode)
+    ImFont* textbook = add_font(textbook_file, TEXTBOOK_FACE, TEXTBOOK_EXCLUDED_GLYPHS, false);
+    if (textbook != nullptr)
     {
-        ImGui::StyleColorsDark(&style);
+        add_font(segoe_file, 0, nullptr, true);
+        add_font(japanese_file, 0, nullptr, true);
     }
     else
     {
-        ImGui::StyleColorsLight(&style);
+        textbook = segoe;
     }
-    style.ScaleAllSizes(window.dpi_scale);
-    style.FontScaleDpi = window.dpi_scale;
-    ImGui::GetStyle() = style;
-    gui_set_dark_mode(window.is_dark_mode);
+
+    theme_fonts[(int)ThemeFont::SEGOE] = segoe;
+    theme_fonts[(int)ThemeFont::TEXTBOOK] = textbook;
 }
 
-// Ask Windows for a dark title bar in dark mode. Ignored on versions without it.
-static void apply_title_bar_mode(const Window& window)
+// Set the theme's style, colours and font, scaled for the window's DPI.
+static void apply_style(const Window& window)
 {
-    BOOL is_dark = window.is_dark_mode ? TRUE : FALSE;
+    theme_apply(window.theme, window.dpi_scale);
+    ImGui::GetIO().FontDefault = theme_fonts[(int)theme_colors().font];
+}
+
+// Dark or light window frame (the thin border Windows still draws) to match the theme.
+static void apply_title_bar(const Window& window)
+{
+    BOOL is_dark = theme_colors().is_light ? FALSE : TRUE;
     DwmSetWindowAttribute(window.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
+}
+
+// The theme the settings name, or the default for a missing or unknown key.
+static Theme theme_from_settings(const AppSettings& settings)
+{
+    Theme theme = DEFAULT_THEME;
+    if (!theme_from_key(settings.theme, theme))
+    {
+        LOG_INFO("unknown theme '%s', using %s", settings.theme.c_str(), theme_name(theme));
+    }
+    return theme;
 }
 
 static bool window_init(Window& window, const wchar_t* title)
@@ -386,17 +772,19 @@ static bool window_init(Window& window, const wchar_t* title)
         return false;
     }
 
-    window.is_dark_mode = resolve_dark_mode(window.theme_mode);
-    apply_title_bar_mode(window); // before showing, so the title bar never flashes light
-    ShowWindow(window.hwnd, SW_SHOWDEFAULT);
-    UpdateWindow(window.hwnd);
-
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // layout is app-owned and persisted in settings.toml
-    apply_style(window);
     load_fonts();
+    apply_style(window);
+    apply_title_bar(window); // before showing, so the frame never flashes another colour
+    create_icon_texture(window);
+    // WM_NCCALCSIZE drops the title bar: have the frame recalculated before showing
+    SetWindowPos(window.hwnd, nullptr, 0, 0, 0, 0,
+        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(window.hwnd, SW_SHOWDEFAULT);
+    UpdateWindow(window.hwnd);
     if (!ImGui_ImplWin32_Init(window.hwnd) ||
         !ImGui_ImplDX11_Init(window.device, window.device_context))
     {
@@ -444,16 +832,9 @@ static void handle_theme_change(Window& window)
     }
 
     window.has_pending_theme_change = false;
-    bool is_dark_mode = resolve_dark_mode(window.theme_mode);
-    if (is_dark_mode == window.is_dark_mode)
-    {
-        return;
-    }
-
-    window.is_dark_mode = is_dark_mode;
-    apply_title_bar_mode(window);
     apply_style(window);
-    LOG_INFO("theme changed to %s", is_dark_mode ? "dark" : "light");
+    apply_title_bar(window);
+    LOG_INFO("theme changed to %s", theme_name(window.theme));
 }
 
 static void handle_resize(Window& window)
@@ -486,7 +867,8 @@ static void begin_frame()
     ImGui::NewFrame();
 }
 
-static void present(Window& window)
+// Draw the frame into the back buffer.
+static void render(Window& window)
 {
     ImGui::Render();
 
@@ -495,7 +877,10 @@ static void present(Window& window)
     const float clear_color[4] = { clear.x, clear.y, clear.z, 1.0f };
     window.device_context->ClearRenderTargetView(window.render_target_view, clear_color);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+}
 
+static void present(Window& window)
+{
     HRESULT hr = window.swap_chain->Present(1, 0);
     window.is_occluded = hr == DXGI_STATUS_OCCLUDED;
     if (FAILED(hr))
@@ -526,6 +911,12 @@ static void window_shutdown(Window& window)
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
+
+    if (window.icon_texture != nullptr)
+    {
+        window.icon_texture->Release();
+        window.icon_texture = nullptr;
+    }
 
     destroy_render_target(window);
     if (window.swap_chain != nullptr)
@@ -1207,8 +1598,12 @@ static void handle_request(AppState& state, const Request& request, Window& wind
             break;
 
         case RequestKind::SAVE_SETTINGS:
-            window.theme_mode = state.settings.theme_mode;
-            window.has_pending_theme_change = true;
+            if (state.settings.theme != window.theme_setting)
+            {
+                window.theme_setting = state.settings.theme;
+                window.theme = theme_from_settings(state.settings);
+                window.has_pending_theme_change = true;
+            }
             if (!persistence_save(state, app_data_dir))
             {
                 state.status_message = "Could not save settings to " + app_data_dir;
@@ -1259,6 +1654,120 @@ static void handle_requests(AppState& state, Window& window, const std::string& 
     }
 }
 
+#ifdef SURUME_DEBUG
+// Read --screenshot and --theme from the command line. Unknown arguments are ignored.
+static void parse_debug_options(DebugOptions& options)
+{
+    int count = 0;
+    wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (args == nullptr)
+    {
+        return;
+    }
+
+    for (int i = 1; i + 1 < count; i++)
+    {
+        if (wcscmp(args[i], L"--screenshot") == 0)
+        {
+            options.screenshot_path = to_utf8(args[i + 1]);
+        }
+        else if (wcscmp(args[i], L"--theme") == 0)
+        {
+            options.theme = to_utf8(args[i + 1]);
+        }
+        else if (wcscmp(args[i], L"--select") == 0)
+        {
+            options.select_path = to_utf8(args[i + 1]);
+        }
+    }
+    LocalFree(args);
+}
+
+// Copy the back buffer (RGBA) to a 32-bit top-down BMP. Call after render, before present.
+// Returns false if the copy or the file fails.
+static bool save_screenshot(const Window& window, const std::string& path)
+{
+    ID3D11Texture2D* back_buffer = nullptr;
+    HRESULT hr = window.swap_chain->GetBuffer(0, IID_PPV_ARGS(&back_buffer));
+    if (FAILED(hr) || back_buffer == nullptr)
+    {
+        LOG_ERROR("screenshot: GetBuffer failed: HRESULT 0x%08X", (unsigned)hr);
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC description;
+    back_buffer->GetDesc(&description);
+    description.Usage = D3D11_USAGE_STAGING;
+    description.BindFlags = 0;
+    description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    description.MiscFlags = 0;
+    ID3D11Texture2D* staging = nullptr;
+    hr = window.device->CreateTexture2D(&description, nullptr, &staging);
+    if (FAILED(hr) || staging == nullptr)
+    {
+        LOG_ERROR("screenshot: CreateTexture2D failed: HRESULT 0x%08X", (unsigned)hr);
+        back_buffer->Release();
+        return false;
+    }
+    window.device_context->CopyResource(staging, back_buffer);
+    back_buffer->Release();
+
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    hr = window.device_context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr))
+    {
+        LOG_ERROR("screenshot: Map failed: HRESULT 0x%08X", (unsigned)hr);
+        staging->Release();
+        return false;
+    }
+
+    int width = (int)description.Width;
+    int height = (int)description.Height;
+    std::vector<unsigned char> pixels((size_t)width * height * 4);
+    for (int y = 0; y < height; y++)
+    {
+        const unsigned char* source =
+            (const unsigned char*)mapped.pData + (size_t)y * mapped.RowPitch;
+        unsigned char* destination = pixels.data() + (size_t)y * width * 4;
+        for (int x = 0; x < width; x++)
+        {
+            destination[x * 4 + 0] = source[x * 4 + 2]; // BMP is BGRA
+            destination[x * 4 + 1] = source[x * 4 + 1];
+            destination[x * 4 + 2] = source[x * 4 + 0];
+            destination[x * 4 + 3] = 255;
+        }
+    }
+    window.device_context->Unmap(staging, 0);
+    staging->Release();
+
+    BITMAPINFOHEADER info = {};
+    info.biSize = sizeof(info);
+    info.biWidth = width;
+    info.biHeight = -height; // top-down rows
+    info.biPlanes = 1;
+    info.biBitCount = BMP_BITS_PER_PIXEL;
+    info.biCompression = BI_RGB;
+    BITMAPFILEHEADER header = {};
+    header.bfType = BMP_SIGNATURE;
+    header.bfOffBits = sizeof(header) + sizeof(info);
+    header.bfSize = header.bfOffBits + (DWORD)pixels.size();
+
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, to_wide(path).data(), L"wb") != 0 || file == nullptr)
+    {
+        LOG_ERROR("screenshot: could not open '%s'", path.c_str());
+        return false;
+    }
+    bool is_written = fwrite(&header, sizeof(header), 1, file) == 1 &&
+        fwrite(&info, sizeof(info), 1, file) == 1 &&
+        fwrite(pixels.data(), 1, pixels.size(), file) == pixels.size();
+    fclose(file);
+    LOG_INFO("screenshot: %s '%s' (%dx%d)", is_written ? "saved" : "failed to write",
+        path.c_str(), width, height);
+    return is_written;
+}
+#endif
+
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
     ImGui_ImplWin32_EnableDpiAwareness();
@@ -1268,7 +1777,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 
     AppState state;
     persistence_load(state, app_data_dir);
-    main_window.theme_mode = state.settings.theme_mode;
+    main_window.theme = theme_from_settings(state.settings);
+    main_window.theme_setting = state.settings.theme;
+#ifdef SURUME_DEBUG
+    DebugOptions debug_options;
+    parse_debug_options(debug_options);
+    if (!debug_options.theme.empty() && !theme_from_key(debug_options.theme, main_window.theme))
+    {
+        LOG_WARN("--theme: unknown theme '%s'", debug_options.theme.c_str());
+    }
+    bool is_screenshot_run = !debug_options.screenshot_path.empty();
+#endif
     if (!window_init(main_window, L"Surume"))
     {
         LOG_ERROR("window_init failed, aborting");
@@ -1289,6 +1808,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     int active_frames = ACTIVE_FRAMES;
     while (true)
     {
+#ifdef SURUME_DEBUG
+        if (is_screenshot_run)
+        {
+            active_frames = ACTIVE_FRAMES; // keep drawing, even while occluded
+            main_window.is_occluded = false;
+        }
+#endif
         wait_for_events(active_frames);
         pump_messages(main_window);
         if (main_window.is_quit_requested)
@@ -1307,11 +1833,31 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
             push_request(state, RequestKind::REFRESH);
         }
         apply_results(state);
+#ifdef SURUME_DEBUG
+        if (!debug_options.select_path.empty() && !state.repo.files.empty())
+        {
+            state.selected_file_path = debug_options.select_path;
+            debug_options.select_path.clear();
+            push_request(state, RequestKind::LOAD_DIFF);
+        }
+#endif
         handle_dpi_change(main_window);
         handle_theme_change(main_window);
         handle_resize(main_window);
         begin_frame();
+        state.title_bar.icon_texture = main_window.icon_texture;
+        state.title_bar.is_maximized = IsZoomed(main_window.hwnd) != 0;
+        state.title_bar.hovered = main_window.hovered_button;
         gui_render(state);
+        main_window.title_bar = state.title_bar;
+        render(main_window);
+#ifdef SURUME_DEBUG
+        if (is_screenshot_run && frame_count + 1 >= SCREENSHOT_FRAMES)
+        {
+            save_screenshot(main_window, debug_options.screenshot_path);
+            main_window.is_quit_requested = true;
+        }
+#endif
         present(main_window);
         handle_requests(state, main_window, app_data_dir);
 

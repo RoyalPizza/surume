@@ -10,7 +10,7 @@ Each task has a permanent ID: a group letter and a number, like `G3`. New tasks 
 | `G` | Git bugs | G7 |
 | `U` | GUI bugs | U9 |
 | `A` | App bugs | A5 |
-| `F` | Features | F25 |
+| `F` | Features | F27 |
 | `I` | Improvements | I9 |
 | `C` | Chores (repo, build, structure) | C7 |
 
@@ -25,8 +25,9 @@ Handoff notes (2026-10-17). Every bug and improvement is done. Left for v1, in s
 
 Working notes:
 
-- `build.bat test` runs 77 checks against throwaway repos. Add a test with each Git feature.
+- `build.bat test` runs 78 checks against throwaway repos. Add a test with each Git feature.
 - Things only a real mouse can test, never exercised yet: the file right-click menu (discard, copy path, show in Explorer), the discard and stash confirmations, the "Switch Branch" stash prompt, and the amend checkbox flow.
+- `bin\surume.exe --screenshot out.bmp --theme washi` (debug build) saves what the app draws, even with the PC locked.
 - Python edits to C++ containing backslashes break when passed through a bash heredoc. Write the script to a file first.
 
 ## Bugs
@@ -59,7 +60,7 @@ Working notes:
 ## Features: v1
 
 - [x] F1 **Checkbox commit selection.** A checkbox per file plus tick-all; new changes ticked by default; ticks kept per path across refreshes; already-staged files load ticked. Commit resets the index, stages the ticked files, then commits. See DESIGN.md, Review and Commit Changes.
-- [ ] F2 Sync button: fetch, pull, push, publish branch.
+- [ ] F2 Sync button: fetch, pull, push, publish branch. Includes what F12 left out: cancellable network jobs and no fixed timeout (today `git_run` kills every command after 15 s). The header already has a placeholder "Fetch origin" button that only logs.
 - [x] F3 Ahead/behind counts. Switch status to `git status --porcelain=v2 -z --branch` to get status, upstream and ahead/behind in one process launch.
 - [ ] F4 Auto-fetch (settings exist but are unused).
 - [x] F5 Repo refresh when the window regains focus, and on F5. The file list is stale until the app runs a Git action.
@@ -69,7 +70,7 @@ Working notes:
 - [ ] F9 Remove a repository from the recent list; repository health warnings.
 - [x] F10 Binary and large-file diff placeholders.
 - [ ] F11 Settings that take effect: Git executable path, default open directory.
-- [x] F12 **Background jobs.** One Win32 worker thread with a job queue, per ARCHITECTURE.md: plain-data jobs and results, stale results dropped by generation, coalesced refreshes, exclusive mutations, cancellable network jobs with no fixed timeout. Includes splitting `AppState` by writer (snapshot, selection, view, requests, settings) and moving the GUI's direct Git calls into jobs (absorbs I6).
+- [x] F12 **Background jobs.** One Win32 worker thread with a job queue, per ARCHITECTURE.md: plain-data jobs and results, stale results dropped by generation, coalesced refreshes, exclusive mutations. (Cancellable network jobs without a fixed timeout moved to F2; there are no network jobs yet.) Includes splitting `AppState` by writer (snapshot, selection, view, requests, settings) and moving the GUI's direct Git calls into jobs (absorbs I6).
 - [ ] F13 Keyboard shortcuts and context menus. Done so far: F5 refresh, Ctrl+1/Ctrl+2 tabs, Up/Down in the file and commit lists, and the file right-click menu. Left: Ctrl+Enter commit, Ctrl+O open, Ctrl+Shift+N new branch, a sync shortcut, branch and commit context menus, and shortcut hints in the menus.
 - [x] F14 Tests: Git output parsing against a throwaway repo.
 - [ ] F15 **Partial commits.** Line and hunk checkboxes in the diff gutter; the file checkbox shows a mixed state. Commit builds a patch from the selected lines and applies it with `git apply --cached`.
@@ -84,7 +85,8 @@ Working notes:
 - [ ] F21 Branch graph in History.
 - [ ] F22 GitHub (or other host) integration: sign-in, browse repositories, pull requests.
 - [ ] F23 Syntax highlighting, side-by-side and word-level diffs.
-- [ ] F24 **Themes** per `dev-standards/themes/themes.md`: Matsuri by default, Graphite, Daylight and Washi selectable in Settings and saved by key. Replaces the current System/Light/Dark setting built on ImGui's stock styles.
+- [ ] F25 Settings for an external editor path and confirmation preferences for destructive actions (listed in DESIGN.md, Settings).
+- [ ] F26 Plain-language error messages with Git's raw output behind a details toggle (ARCHITECTURE.md, Error Handling).
 
 ## Improvements
 
@@ -106,6 +108,7 @@ Working notes:
 - [x] C3 **Tidy the layout.** Docs in `docs/`, lowercase snake_case source files, `.hpp` headers, debug log in `%APPDATA%\Surume`.
 - [x] C4 **Merge modules.** `app` and `platform_win32` folded into `main.cpp`; `ui` renamed to `gui`.
 - [x] C5 **Convert `src/` to `dev-standards/cpp/cpp.md`.** snake_case with module prefixes, no namespaces, Allman braces, named constants, no lambdas, iostreams or member functions, `bool` plus out-parameter error handling, `/W4 /WX`.
+- [x] F24 **Themes** per `dev-standards/themes/themes.md`, ported from Hanko: Matsuri by default (textbook font, shippo pattern behind the diff area, lantern colours for Git states), Graphite, Daylight and Washi, picked in Settings and saved by key. Custom title row like Hanko: the kraken icon, the menus, スルメ in the middle (Matsuri), and drawn window buttons that Windows treats as its own (snap layouts work). Monospace (Consolas) for code and written text: diffs, commit message boxes, commit messages and hashes; the theme's font for the rest of the UI. Fonts are read once and shared (Yu Gothic for CJK instead of Microsoft YaHei loaded twice). Debug builds gained `--screenshot`, `--theme` and `--select`.
 - [x] C6 **Standards audit.** No AI attribution (`CLAUDE.md`, `.claude/settings.json`, history rewritten), build artifacts out of git and history, third-party headers as `/external:I`, documented the no-`build.sh` and open-log-file exceptions.
 - [x] G6 **Fix `git.cpp` command and parsing bugs** (with the conversion): `CreateProcessW` with UTF-8 to UTF-16 conversion, Windows command-line quoting rules (backslashes, quotes, empty arguments), `git status --porcelain -z` (renames as new/old, no quoted paths), and `-c core.quotepath=false` on every command. Verified against a throwaway repo with a non-ASCII path, a non-ASCII file name with spaces and quotes, a rename, and a commit message with backslashes, quotes and emoji.
 - [x] U8 **Fix branch picker iterating a list it replaces.** Checking out a branch refreshed `state.branches` while the picker was looping over it.

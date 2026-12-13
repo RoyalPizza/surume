@@ -2,9 +2,9 @@
 
 Ideas for making the UI easier to look at, from a review of screenshots on 2026-10-17. None of these are decided. The goal is a calmer version of the current layout, not a modern redesign: no rounded cards, gradients or large padding.
 
-## What makes it tiring now
+## What made it tiring
 
-The app uses stock ImGui Dark or Light, following the Windows app mode (`apply_style`, `src/main.cpp`). The only custom colors are the Git status and diff palettes in `src/gui.cpp`. The notes below were written against dark mode.
+Status 2026-12-13: the dev-standards themes (F24) replaced stock ImGui Dark/Light, which covers ideas 1 and 2 and the tinted diff backgrounds in 3. The notes below were written against the old stock dark mode; padding, the diff header lines and the small fixes still apply.
 
 - **Too much bright blue.** Tabs, selected rows, checkboxes, dropdowns, Fetch and the empty Summary box all use the same saturated blue. Nothing stands out, and the empty commit box looks selected.
 - **Near-black background with bright white text.** Harsh contrast, and every area (sidebar, diff, commit box) is the same black, so the regions blur together.

@@ -19,7 +19,7 @@ These are the measurable form of the product's identity. Treat a regression agai
 
 ## Current Status
 
-As of 2026-10-17. Task IDs refer to `TASKS.md`.
+As of 2026-12-13. Task IDs refer to `TASKS.md`.
 
 | Area | Status |
 | --- | --- |
@@ -35,9 +35,12 @@ As of 2026-10-17. Task IDs refer to `TASKS.md`.
 | Diff against HEAD with clipping; binary and large-diff placeholders | Done |
 | Branch picker with markers; create, switch (stash prompt), delete | Done |
 | Ahead/behind counts | Done |
-| Sync button, auto-fetch | Not started (F2, F4) |
+| Sync button, auto-fetch | Not started (F2, F4); the header shows a placeholder "Fetch origin" button that does nothing, and the auto-fetch settings are saved but unused |
 | History list, commit details, per-file commit diffs | Done |
-| Settings that take effect (Git path, default folder) | Not started (F11) |
+| Settings window | Done |
+| Settings that take effect (Git path, default folder) | Not started (F11): saved, not used |
+| Themes from dev-standards: Matsuri (default), Graphite, Daylight, Washi | Done (F24) |
+| Plain-language errors with a details toggle | Not started (F26) |
 | Keyboard shortcuts, context menus | Partial (F13) |
 
 ## Product Goals
@@ -194,9 +197,9 @@ With no repository open, the right pane shows one primary action, `Open reposito
 - Git executable path (empty means use `PATH`).
 - Default folder for the open dialog.
 - Auto-fetch enabled and interval.
-- Theme: System (follows the Windows app mode), Light or Dark.
-- External editor path.
-- Confirmation preferences for destructive actions.
+- Theme: Matsuri (default), Graphite, Daylight or Washi, from `dev-standards/themes`.
+- External editor path (not built yet, F25).
+- Confirmation preferences for destructive actions (not built yet, F25).
 
 Settings save as soon as they change.
 
@@ -209,7 +212,6 @@ Deliberately out of the first version, in rough priority order:
 - Branch graph in History.
 - GitHub (or other host) integration: sign-in, browse repositories, pull requests.
 - Syntax highlighting, side-by-side and word-level diffs.
-- Themes.
 
 ## First Version Scope
 

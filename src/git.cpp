@@ -12,6 +12,7 @@
 #include <vector>
 
 constexpr DWORD RUN_TIMEOUT_MILLISECONDS = 15000;
+constexpr int EXIT_TEXT_SIZE = 64;
 constexpr DWORD POLL_INTERVAL_MILLISECONDS = 10;
 constexpr DWORD PIPE_READ_SIZE = 4096;
 constexpr int MAX_LOG_COMMITS = 100;
@@ -78,17 +79,17 @@ static void append_quoted_argument(std::string& command_line, const std::string&
 
 static void drain_pipe(HANDLE pipe, std::string& destination)
 {
-    char buf[PIPE_READ_SIZE];
+    char chunk[PIPE_READ_SIZE];
     DWORD available = 0;
     while (PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) && available > 0)
     {
         DWORD to_read = available < PIPE_READ_SIZE ? available : PIPE_READ_SIZE;
         DWORD read_count = 0;
-        if (!ReadFile(pipe, buf, to_read, &read_count, nullptr) || read_count == 0)
+        if (!ReadFile(pipe, chunk, to_read, &read_count, nullptr) || read_count == 0)
         {
             break;
         }
-        destination.append(buf, read_count);
+        destination.append(chunk, read_count);
     }
 }
 
@@ -1126,7 +1127,9 @@ std::string git_error_text(const GitResult& result)
     }
     if (text.empty())
     {
-        text = "git exited with code " + std::to_string(result.exit_code);
+        char exit_text[EXIT_TEXT_SIZE];
+        snprintf(exit_text, sizeof(exit_text), "git exited with code %d", result.exit_code);
+        text = exit_text;
     }
     return text;
 }

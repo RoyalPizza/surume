@@ -1,11 +1,13 @@
 #include "gui.hpp"
 
 #include "log.hpp"
+#include "theme.hpp"
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiItemFlags_MixedValue
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -32,6 +34,15 @@ constexpr size_t LARGE_DIFF_BYTES = 4 * 1024 * 1024; // placeholder above this
 constexpr float BYTES_PER_MEGABYTE = 1024.0f * 1024.0f;
 constexpr float DIFF_BACKGROUND_OVERSCAN = 8000.0f; // reaches past horizontal scroll
 
+// Title row
+constexpr float TITLE_EXTRA_PADDING_Y = 3.0f; // above and below the menus, so the row is as
+                                              // tall as Windows' own title bar
+constexpr float TITLE_ICON_FRACTION = 0.7f;   // the app icon's size, of the row's height
+constexpr float WINDOW_BUTTON_WIDTH = 46.0f;  // like Windows' caption buttons
+constexpr float WINDOW_GLYPH_SIZE = 10.0f;    // the window buttons' glyphs
+constexpr float WINDOW_RESTORE_SHIFT = 0.4f;  // restore glyph: offset of the back square, of half
+constexpr ImU32 CLOSE_BUTTON_HOVER = IM_COL32(0xC4, 0x2B, 0x1C, 255); // Windows' own red
+
 // Modals
 constexpr float DIALOG_BUTTON_WIDTH = 100.0f;
 constexpr float ABOUT_WIDTH = 320.0f;
@@ -55,54 +66,6 @@ constexpr int COMMIT_LABEL_SIZE = 128;
 constexpr int BRANCH_NAME_SIZE = 128;
 constexpr int SETTINGS_PATH_SIZE = 512;
 
-// Colors: hardcoded only for semantic Git states, one set per Windows app mode
-struct Palette
-{
-    ImVec4 conflicted;
-    ImVec4 deleted;
-    ImVec4 renamed;
-    ImVec4 added;
-    ImVec4 modified;
-    ImVec4 diff_added_text;
-    ImVec4 diff_removed_text;
-    ImVec4 diff_hunk_text;
-    ImVec4 error_text;
-    ImU32 diff_added_background;
-    ImU32 diff_removed_background;
-};
-
-constexpr Palette DARK_PALETTE = {
-    .conflicted = ImVec4(1.0f, 0.35f, 0.2f, 1.0f),
-    .deleted = ImVec4(0.9f, 0.3f, 0.3f, 1.0f),
-    .renamed = ImVec4(0.4f, 0.7f, 1.0f, 1.0f),
-    .added = ImVec4(0.3f, 0.85f, 0.3f, 1.0f),
-    .modified = ImVec4(0.9f, 0.7f, 0.2f, 1.0f),
-    .diff_added_text = ImVec4(0.4f, 0.9f, 0.4f, 1.0f),
-    .diff_removed_text = ImVec4(0.95f, 0.4f, 0.4f, 1.0f),
-    .diff_hunk_text = ImVec4(0.5f, 0.8f, 1.0f, 1.0f),
-    .error_text = ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
-    .diff_added_background = IM_COL32(30, 70, 30, 255),
-    .diff_removed_background = IM_COL32(70, 25, 25, 255),
-};
-
-// Darker text and pale backgrounds, so the same states read on a white background
-constexpr Palette LIGHT_PALETTE = {
-    .conflicted = ImVec4(0.85f, 0.25f, 0.0f, 1.0f),
-    .deleted = ImVec4(0.75f, 0.1f, 0.1f, 1.0f),
-    .renamed = ImVec4(0.1f, 0.4f, 0.8f, 1.0f),
-    .added = ImVec4(0.1f, 0.55f, 0.1f, 1.0f),
-    .modified = ImVec4(0.7f, 0.45f, 0.0f, 1.0f),
-    .diff_added_text = ImVec4(0.05f, 0.4f, 0.05f, 1.0f),
-    .diff_removed_text = ImVec4(0.6f, 0.05f, 0.05f, 1.0f),
-    .diff_hunk_text = ImVec4(0.1f, 0.35f, 0.7f, 1.0f),
-    .error_text = ImVec4(0.8f, 0.1f, 0.1f, 1.0f),
-    .diff_added_background = IM_COL32(220, 245, 220, 255),
-    .diff_removed_background = IM_COL32(250, 222, 222, 255),
-};
-
-// Settings theme choices, in ThemeMode order
-constexpr const char* THEME_NAMES[] = { "System", "Light", "Dark" };
-
 // UTF-8 arrows (Segoe UI has them)
 constexpr const char* ARROW_UP = "\xE2\x86\x91";
 constexpr const char* ARROW_DOWN = "\xE2\x86\x93";
@@ -114,7 +77,6 @@ constexpr ImGuiWindowFlags MAIN_WINDOW_FLAGS =
     ImGuiWindowFlags_NoBringToFrontOnFocus;
 
 // Single GUI instance: widget text and selections that live across frames
-static const Palette* palette = &DARK_PALETTE; // set by gui_set_dark_mode
 static float ui_scale = 1.0f; // DPI scale for this frame, from the style
 static char new_branch_name[BRANCH_NAME_SIZE] = {};
 static int delete_branch_selection = -1;
@@ -122,7 +84,7 @@ static char settings_git_path[SETTINGS_PATH_SIZE] = {};
 static char settings_open_directory[SETTINGS_PATH_SIZE] = {};
 static bool settings_is_auto_fetch_enabled = false;
 static int settings_auto_fetch_minutes = 15;
-static int settings_theme = 0; // index into THEME_NAMES
+static int settings_theme = 0; // a Theme
 static bool is_settings_loaded = false;
 static std::string pending_discard_path; // empty means every change
 static bool is_discard_modal_requested = false;
@@ -204,7 +166,9 @@ static void load_settings_fields(const AppSettings& settings)
         sizeof(settings_open_directory) - 1);
     settings_is_auto_fetch_enabled = settings.is_auto_fetch_enabled;
     settings_auto_fetch_minutes = settings.auto_fetch_interval_minutes;
-    settings_theme = (int)settings.theme_mode;
+    Theme theme = DEFAULT_THEME;
+    theme_from_key(settings.theme, theme);
+    settings_theme = (int)theme;
     is_settings_loaded = true;
 }
 
@@ -239,7 +203,12 @@ static void render_settings_modal(AppState& state)
     ImGui::Text("Theme");
     ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
     ImGui::SetNextItemWidth(scaled(THEME_COMBO_WIDTH));
-    ImGui::Combo("##theme", &settings_theme, THEME_NAMES, IM_ARRAYSIZE(THEME_NAMES));
+    const char* theme_names[THEME_COUNT];
+    for (int i = 0; i < THEME_COUNT; i++)
+    {
+        theme_names[i] = theme_name((Theme)i);
+    }
+    ImGui::Combo("##theme", &settings_theme, theme_names, THEME_COUNT);
 
     ImGui::Separator();
     ImGui::Text("Auto-fetch");
@@ -270,7 +239,7 @@ static void render_settings_modal(AppState& state)
         state.settings.default_open_directory = settings_open_directory;
         state.settings.is_auto_fetch_enabled = settings_is_auto_fetch_enabled;
         state.settings.auto_fetch_interval_minutes = settings_auto_fetch_minutes;
-        state.settings.theme_mode = (ThemeMode)settings_theme;
+        state.settings.theme = theme_key((Theme)settings_theme);
         request(state, RequestKind::SAVE_SETTINGS);
         is_settings_loaded = false;
         ImGui::CloseCurrentPopup();
@@ -676,20 +645,164 @@ static void render_help_menu(AppState& state)
     ImGui::EndMenu();
 }
 
-static void render_menu_bar(AppState& state)
+// The app icon at the left of the title row. Only drawn: the space drags the window.
+static void render_title_icon(const TitleBar& title)
 {
-    if (!ImGui::BeginMainMenuBar())
+    float row = title.height;
+    if (title.icon_texture != nullptr)
+    {
+        float size = row * TITLE_ICON_FRACTION;
+        ImVec2 min = ImVec2((row - size) * 0.5f, (row - size) * 0.5f);
+        ImGui::GetWindowDrawList()->AddImage((ImTextureID)title.icon_texture, min,
+            ImVec2(min.x + size, min.y + size));
+    }
+    ImGui::SetCursorPosX(row);
+}
+
+// The theme's Japanese name, if it has one, in the middle of the title row in the accent
+// colour. Only drawn, so the row still drags the window there.
+static void render_title_name(const TitleBar& title)
+{
+    const char* name = theme_colors().title;
+    if (name[0] == '\0')
     {
         return;
     }
 
+    ImVec2 size = ImGui::CalcTextSize(name);
+    float left = std::max((ImGui::GetWindowWidth() - size.x) * 0.5f, title.menus_end);
+    float top = (title.height - size.y) * 0.5f;
+    ImGui::GetWindowDrawList()->AddText(ImVec2(left, top), theme_colors().accent, name);
+}
+
+// Thin line glyphs like Windows' own: a dash, a square (two when maximized), an X.
+static void render_window_glyph(ImDrawList* draw, WindowButton button, bool is_maximized,
+    ImVec2 center, ImU32 color)
+{
+    float half = scaled(WINDOW_GLYPH_SIZE) * 0.5f;
+    float thickness = std::max(1.0f, ui_scale);
+    float x = center.x;
+    float y = center.y;
+    switch (button)
+    {
+        case WindowButton::NONE:
+            return;
+
+        case WindowButton::MINIMIZE:
+            draw->AddLine(ImVec2(x - half, y), ImVec2(x + half, y), color, thickness);
+            return;
+
+        case WindowButton::MAXIMIZE:
+        {
+            float left = x - half;
+            float top = y - half;
+            float right = x + half;
+            float bottom = y + half;
+            if (!is_maximized)
+            {
+                draw->AddRect(ImVec2(left, top), ImVec2(right, bottom), color, 0.0f, 0, thickness);
+                return;
+            }
+
+            // Restore: a front square, and the corner of the one behind it
+            float shift = half * WINDOW_RESTORE_SHIFT;
+            draw->AddRect(ImVec2(left, top + shift), ImVec2(right - shift, bottom), color, 0.0f,
+                0, thickness);
+            draw->AddLine(ImVec2(left + shift, top + shift), ImVec2(left + shift, top), color,
+                thickness);
+            draw->AddLine(ImVec2(left + shift, top), ImVec2(right, top), color, thickness);
+            draw->AddLine(ImVec2(right, top), ImVec2(right, bottom - shift), color, thickness);
+            draw->AddLine(ImVec2(right, bottom - shift), ImVec2(right - shift, bottom - shift),
+                color, thickness);
+            return;
+        }
+
+        case WindowButton::CLOSE:
+            draw->AddLine(ImVec2(x - half, y - half), ImVec2(x + half, y + half), color,
+                thickness);
+            draw->AddLine(ImVec2(x - half, y + half), ImVec2(x + half, y - half), color,
+                thickness);
+            return;
+    }
+}
+
+// Minimize, maximize (or restore) and close at the right end of the title row, the size of
+// Windows' own. Only drawn here: main.cpp reports them to Windows as its own buttons, so they
+// work behind modals and the maximize button shows Windows 11's snap layouts.
+static void render_window_buttons(TitleBar& title)
+{
+    constexpr WindowButton BUTTONS[WINDOW_BUTTON_COUNT] = {
+        WindowButton::MINIMIZE, WindowButton::MAXIMIZE, WindowButton::CLOSE };
+    float width = scaled(WINDOW_BUTTON_WIDTH);
+    float right = ImGui::GetWindowWidth();
+    title.button_width = width;
+    title.buttons_start = std::max(right - WINDOW_BUTTON_COUNT * width, title.menus_end);
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(ImVec2(0, 0), ImVec2(right, title.height), false);
+    ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    for (int i = 0; i < WINDOW_BUTTON_COUNT; i++)
+    {
+        ImVec2 min = ImVec2(title.buttons_start + (float)i * width, 0.0f);
+        ImVec2 max = ImVec2(min.x + width, title.height);
+        WindowButton button = BUTTONS[i];
+        if (title.hovered == button)
+        {
+            ImU32 hover = button == WindowButton::CLOSE ? CLOSE_BUTTON_HOVER :
+                theme_colors().window_button_hover;
+            draw->AddRectFilled(min, max, hover);
+        }
+        ImVec2 center = ImVec2(std::floor((min.x + max.x) * 0.5f) + 0.5f,
+            std::floor((min.y + max.y) * 0.5f) + 0.5f);
+        render_window_glyph(draw, button, title.is_maximized, center, color);
+    }
+    draw->PopClipRect();
+}
+
+// The title row: the app icon, the menus, the theme's name and the window buttons. Taller
+// than ImGui's menu bar, with the menus centred in it.
+static void render_menu_bar(AppState& state)
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float extra = scaled(TITLE_EXTRA_PADDING_Y);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+        ImVec2(style.FramePadding.x, style.FramePadding.y + extra));
+    bool is_open = ImGui::BeginMainMenuBar();
+    ImGui::PopStyleVar();
+    if (!is_open)
+    {
+        return;
+    }
+
+    TitleBar& title = state.title_bar;
+    title.height = ImGui::GetWindowHeight();
+    render_title_icon(title);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + extra);
     render_file_menu(state);
     render_edit_menu();
     render_view_menu(state);
     render_repository_menu(state);
     render_branch_menu(state);
     render_help_menu(state);
+    title.menus_end = ImGui::GetCursorScreenPos().x;
+    render_title_name(title);
+    render_window_buttons(title);
     ImGui::EndMainMenuBar();
+}
+
+// The monospace font main.cpp loads second, or nullptr if it couldn't be loaded.
+static ImFont* mono_font()
+{
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    return atlas->Fonts.Size > 1 ? atlas->Fonts[1] : nullptr;
+}
+
+// A commit hash in the monospace font, dimmed like the text around it.
+static void render_hash(const std::string& hash)
+{
+    ImGui::PushFont(mono_font(), 0.0f);
+    ImGui::TextDisabled("%s", hash.c_str());
+    ImGui::PopFont();
 }
 
 // -------------------------------------------------------------------------
@@ -925,7 +1038,7 @@ static void render_header_bar(AppState& state)
 struct FileBadge
 {
     char letter = 'M';
-    ImVec4 color = palette->modified;
+    ImVec4 color = theme_colors().modified;
     const char* tooltip = "Modified";
 };
 
@@ -934,26 +1047,26 @@ static FileBadge file_badge(const FileStatus& file)
     FileBadge badge;
     if (file.is_conflicted)
     {
-        badge = { '!', palette->conflicted,
+        badge = { '!', theme_colors().conflicted,
                   "Conflicted: finish the merge in an editor or terminal" };
     }
     else if (file.index_status == '?' && file.worktree_status == '?')
     {
         // untracked files show as new, like GitHub Desktop
-        badge = { 'A', palette->added, "New file" };
+        badge = { 'A', theme_colors().added, "New file" };
     }
     else if (file.index_status == 'D' || file.worktree_status == 'D')
     {
-        badge = { 'D', palette->deleted, "Deleted" };
+        badge = { 'D', theme_colors().deleted, "Deleted" };
     }
     else if (file.index_status == 'R')
     {
-        badge = { 'R', palette->renamed, "Renamed" };
+        badge = { 'R', theme_colors().renamed, "Renamed" };
     }
     else if (file.index_status == 'A')
     {
         const char* tooltip = file.worktree_status == 'M' ? "New file (modified)" : "New file";
-        badge = { 'A', palette->added, tooltip };
+        badge = { 'A', theme_colors().added, tooltip };
     }
     return badge;
 }
@@ -1099,7 +1212,6 @@ static void render_file_row(AppState& state, int index, const FileRowLayout& lay
     render_file_context_menu(state, file);
 }
 
-// Tick-all checkbox (mixed when only some files are ticked) and the file count.
 // Tick-all checkbox for the visible files (mixed when only some are ticked), and the count.
 static void render_tick_all(AppState& state)
 {
@@ -1190,7 +1302,7 @@ static void render_conflict_banner(const AppState& state)
     {
         if (file.is_conflicted)
         {
-            ImGui::PushStyleColor(ImGuiCol_Text, palette->conflicted);
+            ImGui::PushStyleColor(ImGuiCol_Text, theme_colors().conflicted);
             ImGui::TextWrapped("This repository has merge conflicts. Resolve them in an editor "
                 "or terminal, then commit.");
             ImGui::PopStyleColor();
@@ -1309,7 +1421,7 @@ static void render_amend_checkbox(AppState& state)
     if (state.is_amend && state.is_last_commit_pushed)
     {
         ImGui::SameLine();
-        ImGui::TextColored(palette->conflicted, "already pushed");
+        ImGui::TextColored(theme_colors().conflicted, "already pushed");
         if (ImGui::IsItemHovered())
         {
             ImGui::SetTooltip("This commit is on a remote branch. Amending rewrites published "
@@ -1329,6 +1441,8 @@ static void render_commit_footer(AppState& state, float width)
     float input_width = ImGui::GetContentRegionAvail().x;
     ImGui::BeginDisabled(!has_repo);
 
+    // Commit messages are text the user writes: the monospace font, like an editor
+    ImGui::PushFont(mono_font(), 0.0f);
     ImGui::SetNextItemWidth(input_width);
     ImGui::InputTextWithHint("##summary", "Summary (required)",
         state.commit_summary, sizeof(state.commit_summary));
@@ -1336,6 +1450,7 @@ static void render_commit_footer(AppState& state, float width)
     ImGui::InputTextMultiline("##description", state.commit_description,
         sizeof(state.commit_description),
         ImVec2(input_width, scaled(COMMIT_DESCRIPTION_HEIGHT)));
+    ImGui::PopFont();
     ImGui::Spacing();
 
     render_amend_checkbox(state);
@@ -1417,8 +1532,9 @@ static void render_commit_row(AppState& state, const CommitInfo& commit)
 
     ImGui::SetCursorPos(row_start);
     ImGui::TextUnformatted(commit.subject.c_str());
-    ImGui::TextDisabled("%s  %s, %s", commit.hash.c_str(), commit.author.c_str(),
-        commit.date.c_str());
+    render_hash(commit.hash);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s, %s", commit.author.c_str(), commit.date.c_str());
     ImGui::Separator();
 }
 
@@ -1559,15 +1675,15 @@ static void render_diff_line(const char* start, const char* end, DiffLineKind ki
     switch (kind)
     {
         case DiffLineKind::ADDED:
-            text_color = palette->diff_added_text;
-            background = palette->diff_added_background;
+            text_color = theme_colors().diff_added_text;
+            background = theme_colors().diff_added_background;
             break;
         case DiffLineKind::REMOVED:
-            text_color = palette->diff_removed_text;
-            background = palette->diff_removed_background;
+            text_color = theme_colors().diff_removed_text;
+            background = theme_colors().diff_removed_background;
             break;
         case DiffLineKind::HUNK:
-            text_color = palette->diff_hunk_text;
+            text_color = theme_colors().diff_hunk_text;
             break;
         case DiffLineKind::HEADER:
             text_color = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
@@ -1589,15 +1705,6 @@ static void render_diff_line(const char* start, const char* end, DiffLineKind ki
     ImGui::PopStyleColor();
 }
 
-// The monospace font main.cpp loads second, or nullptr if it couldn't be loaded.
-static ImFont* mono_font()
-{
-    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-    return atlas->Fonts.Size > 1 ? atlas->Fonts[1] : nullptr;
-}
-
-// Only the visible lines are drawn; the content width comes from the widest line so the
-// horizontal scroll range covers lines that aren't drawn.
 // Only the visible lines are drawn; the content width comes from the widest line so the
 // horizontal scroll range covers lines that aren't drawn.
 static void render_diff(const DiffView& view, const char* id)
@@ -1642,7 +1749,9 @@ static void render_centered_hint(const char* text, float y)
 {
     float text_width = ImGui::CalcTextSize(text).x;
     ImGui::SetCursorPos(ImVec2((ImGui::GetContentRegionAvail().x - text_width) * 0.5f, y));
-    ImGui::TextDisabled("%s", text);
+    ImGui::PushStyleColor(ImGuiCol_Text, theme_colors().hint);
+    ImGui::TextUnformatted(text);
+    ImGui::PopStyleColor();
 }
 
 static void render_git_missing(ImVec2 available)
@@ -1693,7 +1802,6 @@ static bool is_binary_diff(const std::string& diff)
 }
 
 // Show the diff, or a placeholder for binary files and diffs over the size limit.
-// Show the diff, or a placeholder for binary files and diffs over the size limit.
 static void render_diff_or_placeholder(DiffView& view, ImVec2 available, const char* id)
 {
     float hint_y = available.y * EMPTY_HINT_Y_FRACTION;
@@ -1730,10 +1838,14 @@ static void render_commit_pane(AppState& state, ImVec2 available)
     }
 
     ImGui::BeginChild("##commitinfo", ImVec2(0, available.y * COMMIT_INFO_FRACTION), false);
+    ImGui::PushFont(mono_font(), 0.0f);
     ImGui::TextWrapped("%s", details.message.c_str());
+    ImGui::PopFont();
     ImGui::Spacing();
-    ImGui::TextDisabled("%s <%s>  %s  %s", details.author.c_str(), details.email.c_str(),
-        details.date.c_str(), details.full_hash.c_str());
+    ImGui::TextDisabled("%s <%s>  %s", details.author.c_str(), details.email.c_str(),
+        details.date.c_str());
+    ImGui::SameLine();
+    render_hash(details.full_hash);
     ImGui::Separator();
     for (int i = 0; i < (int)details.files.size(); ++i)
     {
@@ -1829,7 +1941,7 @@ static void render_right_content(AppState& state)
         float line_height = ImGui::GetTextLineHeightWithSpacing();
         ImGui::SetCursorPos(ImVec2(scaled(STATUS_MESSAGE_MARGIN_X),
             available.y - line_height - scaled(STATUS_MESSAGE_MARGIN_BOTTOM)));
-        ImGui::TextColored(palette->error_text, "%s", state.status_message.c_str());
+        ImGui::TextColored(theme_colors().error_text, "%s", state.status_message.c_str());
     }
 }
 
@@ -1893,11 +2005,6 @@ static void handle_shortcuts(AppState& state)
     }
 }
 
-void gui_set_dark_mode(bool is_dark_mode)
-{
-    palette = is_dark_mode ? &DARK_PALETTE : &LIGHT_PALETTE;
-}
-
 void gui_render(AppState& state)
 {
     ui_scale = ImGui::GetStyle().FontScaleDpi;
@@ -1949,7 +2056,14 @@ void gui_render(AppState& state)
     render_splitter(state, content_height);
     ImGui::SameLine(0, 0);
 
+    // The canvas: the theme's colour and pattern, under the diff and the hints
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme_colors().viewer);
     ImGui::BeginChild("##rightcolumn", ImVec2(right_width, content_height), false);
+    ImGui::PopStyleColor();
+    ImVec2 canvas_min = ImGui::GetWindowPos();
+    ImVec2 canvas_max = ImVec2(canvas_min.x + ImGui::GetWindowWidth(),
+        canvas_min.y + ImGui::GetWindowHeight());
+    theme_draw_pattern(ImGui::GetWindowDrawList(), canvas_min, canvas_max, ui_scale);
     render_right_content(state);
     ImGui::EndChild();
 

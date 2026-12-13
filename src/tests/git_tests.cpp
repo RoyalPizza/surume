@@ -549,8 +549,8 @@ static void test_stash(const std::string& root)
 
 static void test_persistence(const std::string& root)
 {
-    std::string dir = root + "\\app data \xC3\xBC\\"; // "ü"
-    make_directory(dir.substr(0, dir.size() - 1));
+    std::string directory = root + "\\app data \xC3\xBC\\"; // "ü"
+    make_directory(directory.substr(0, directory.size() - 1));
 
     AppState saved;
     saved.active_repo = "C:\\repos\\caf\xC3\xA9 \"quoted\"";
@@ -559,32 +559,33 @@ static void test_persistence(const std::string& root)
     saved.settings.git_path = "C:\\Program Files\\Git\\bin\\git.exe";
     saved.settings.is_auto_fetch_enabled = true;
     saved.settings.auto_fetch_interval_minutes = 7;
-    saved.settings.theme_mode = ThemeMode::LIGHT;
-    check(persistence_save(saved, dir), "settings save to a non-ASCII folder");
+    saved.settings.theme = "washi";
+    check(persistence_save(saved, directory), "settings save to a non-ASCII folder");
 
     AppState loaded;
-    persistence_load(loaded, dir);
+    persistence_load(loaded, directory);
     check_equal(loaded.restore_repo, saved.active_repo, "active repo round-trips");
 
     // A repository that couldn't be reopened yet (e.g. git missing) stays remembered
     AppState unopened;
     unopened.restore_repo = "C:\\repos\\later";
-    check(persistence_save(unopened, dir), "save with only a restore repo");
+    check(persistence_save(unopened, directory), "save with only a restore repo");
     AppState reloaded;
-    persistence_load(reloaded, dir);
+    persistence_load(reloaded, directory);
     check_equal(reloaded.restore_repo, unopened.restore_repo, "unopened repo stays remembered");
 
     // A byte order mark (Notepad, PowerShell 5) must not swallow the first key
-    write_file(dir + "repositories.toml", "\xEF\xBB\xBF" "active = \"C:\\\\bom\"\nrepos = []\n");
+    write_file(directory + "repositories.toml",
+        "\xEF\xBB\xBF" "active = \"C:\\\\bom\"\nrepos = []\n");
     AppState with_bom;
-    persistence_load(with_bom, dir);
+    persistence_load(with_bom, directory);
     check_equal(with_bom.restore_repo, "C:\\bom", "settings file with a BOM loads its first key");
     check(loaded.recent_repos == saved.recent_repos, "recent repos round-trip");
     check(loaded.left_column_width == 333.0f, "column width round-trips");
     check_equal(loaded.settings.git_path, saved.settings.git_path, "git path round-trips");
     check(loaded.settings.is_auto_fetch_enabled &&
         loaded.settings.auto_fetch_interval_minutes == 7, "auto-fetch settings round-trip");
-    check(loaded.settings.theme_mode == ThemeMode::LIGHT, "theme round-trips");
+    check(loaded.settings.theme == "washi", "theme round-trips");
 }
 
 int main()

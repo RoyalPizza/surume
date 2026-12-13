@@ -27,14 +27,14 @@ static const char* file_name_from_path(const char* path)
     return name;
 }
 
-void log_init(const std::string& dir)
+void log_init(const std::string& directory)
 {
-    if (dir.empty())
+    if (directory.empty())
     {
         return;
     }
 
-    std::string path = dir + "surume_debug.log";
+    std::string path = directory + "surume_debug.log";
     wchar_t wide_path[MAX_PATH] = {};
     if (MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide_path, MAX_PATH) == 0)
     {

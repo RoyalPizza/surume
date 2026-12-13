@@ -3,9 +3,6 @@ bin/
 obj/
 *.pdb
 
-# Dear ImGui window layout, written next to the exe's working dir
-imgui.ini
-
 # Editors
 .vs/
 .vscode/

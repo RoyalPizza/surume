@@ -45,7 +45,7 @@ Debug builds write a log to `%APPDATA%\Surume\surume_debug.log`. Settings and re
 src/          application code
 docs/         design, architecture, and task docs; logo/ holds the logo and concepts
 third-party/  Dear ImGui and tomlc17 (git submodules)
-bin/          build output: executable only
+bin/          build output: surume.exe and surume_tests.exe
 obj/          build output: intermediate files
 build.bat     build script
 ```

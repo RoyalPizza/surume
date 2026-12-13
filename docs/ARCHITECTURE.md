@@ -13,18 +13,19 @@
 - **Performance is a feature.** Design against the targets in `DESIGN.md`. Nothing slow runs on the UI thread, nothing is drawn that isn't visible, and nothing is redrawn when nothing changed.
 - Prefer code that is easy to step through in a debugger.
 - Keep modules split by responsibility without a framework layer. Use Dear ImGui directly.
-- Fixed, application-owned panels; no docking. Vanilla ImGui styling for now, with hardcoded colors only for semantic Git states; the dev-standards themes (Matsuri default) are F24.
+- Fixed, application-owned panels; no docking. Styling comes from the `dev-standards/themes` themes in `theme.cpp` (Matsuri default, Graphite, Daylight, Washi), including the Git status and diff colours.
 - Prefer machine-readable Git output (`--porcelain`, `-z`, `--format`) over parsing human-oriented text.
 - Store preferences under `%APPDATA%\Surume`, never inside repositories. Never store credentials; rely on Git's credential helpers.
 - Ship a single executable. Embed small assets (fonts, icon) at build time.
 
 ## Modules
 
-- `main.cpp`: entry point and everything Windows-specific: window, D3D11 and ImGui backend setup, the frame loop, folder dialog, Explorer/terminal launch, app-data path. Also app startup and shutdown, and handling of requests from the GUI after each frame.
+- `main.cpp`: entry point and everything Windows-specific: window (with the title bar removed: the GUI draws a title row with the menus and window buttons, and `main.cpp` answers `WM_NCHITTEST` from its layout so dragging, resizing and snap layouts stay Windows' own), D3D11 and ImGui backend setup, the frame loop, folder dialog, Explorer/terminal launch, app-data path. Also app startup and shutdown, and handling of requests from the GUI after each frame.
 - `gui`: all Dear ImGui drawing. Reads `AppState` and pushes `Request`s; never runs Git. Entry point `gui_render`.
 - `git`: runs Git (`git_run`) and parses its output into the types in `model.hpp`. Pure functions of a repository path; no knowledge of the GUI or jobs.
 - `jobs`: the worker thread and job queue. Runs `git` calls off the UI thread and hands results back (`jobs_push`, `jobs_pop_result`).
 - `model`: header-only data types and `AppState`.
+- `theme`: the themes: Dear ImGui style and colours, Git status colours, the canvas pattern, the Japanese title. `main.cpp` applies a theme and picks its font; `gui` reads `theme_colors()`.
 - `persistence`: `settings.toml` and `repositories.toml` via tomlc17.
 - `log`: debug-only log file (`SURUME_DEBUG`). User-visible results go through `AppState::status_message`.
 
@@ -59,12 +60,12 @@ apply JobResult to AppState
 Design:
 
 - **Threads and locks are Win32 primitives** (`CreateThread`, `SRWLOCK`, `CONDITION_VARIABLE`). The standard allows neither `std::thread` nor `std::mutex`.
-- **A job is plain data:** an `enum class JobKind` (`REFRESH`, `LOAD_DIFF`, `COMMIT`, `CHECKOUT`, `FETCH`, `PULL`, `PUSH`, `STASH`, ...), the repository path, and kind-specific inputs (paths, message, patch). The worker dispatches with a `switch` on the kind.
+- **A job is plain data:** an `enum class JobKind` (`REFRESH`, `LOAD_DIFF`, `COMMIT`, `CHECKOUT_BRANCH`, `DISCARD`, `STASH`, ...; `FETCH`, `PULL`, `PUSH` arrive with F2), the repository path, and kind-specific inputs (paths, message, patch). The worker dispatches with a `switch` on the kind.
 - **A result is plain data:** the job kind, a success flag, the parsed output (a status snapshot, a diff, a log), and Git's error text. The UI thread applies results; the worker never touches `AppState`.
 - **Stale results are dropped.** Each job carries the repository path and a generation number. If the user switched repositories or a newer refresh was queued, older results are ignored.
 - **Refreshes coalesce.** Queuing a refresh while one is waiting replaces it instead of adding another.
 - **Mutations are exclusive.** While a mutating job (commit, checkout, pull, push, stash, discard) runs, the GUI disables other mutating actions and shows what is running. Read-only views stay usable.
-- **Network jobs can be cancelled.** Cancelling terminates the running `git` process. Only local jobs keep a timeout; fetch, pull, and push run until done or cancelled.
+- **Network jobs can be cancelled** (planned, F2). Cancelling terminates the running `git` process. Only local jobs keep a timeout; fetch, pull, and push run until done or cancelled. Today every command, local or not, has the fixed 15-second timeout in `git_run` and nothing can be cancelled.
 - **Every mutation ends with a refresh** of status, branches, and log.
 
 ## Application State
@@ -97,16 +98,17 @@ Current:
 - Branches: `git branch --format=...`, `git branch -r --format=...`
 - Log: `git log --format=...` with `%x1f` field separators
 - Diff: `git diff`, `git diff --cached`, `git diff --no-index` for untracked files
-- Commit and branches: `git commit -m`, `git checkout`, `git checkout -b`, `git branch -d`
+- Branches: `git switch`, `git switch -c` (with `--track` for a remote branch), `git branch -d`
+- Commit selection: `git reset -q` (index back to `HEAD`), `git add -A` with the ticked paths (`--pathspec-from-file`), then `git commit -m`
+- Amend: `git commit --amend`; `git log -1 --format=%B` to load the message, `git branch -r --contains HEAD` to warn if it is pushed
+- Discard: `git restore --source=HEAD --staged --worktree` for tracked paths, `git rm --cached` plus deleting from disk for new files
+- Stash: `git stash push --include-untracked`, `git stash list`, `git stash show -p`, `git stash pop`, `git stash drop`
+- History details: `git show -s --format=...`, `git show --name-status -z -M`, `git show <commit> -- <path>`
 
 Planned:
 
-- Commit selection: `git reset -q` (index back to `HEAD`), `git add -A -- <paths>`, `git apply --cached` for partial files, then `git commit`.
-- Discard: `git restore --source=HEAD --staged --worktree -- <paths>`, and deleting untracked files.
-- Stash: `git stash push --include-untracked`, `git stash list`, `git stash show -p`, `git stash pop`, `git stash drop`.
-- Amend: `git commit --amend`; `git log -1 --format=%B` to load the message.
-- Sync: `git fetch`, `git pull`, `git push`, `git push -u <remote> <branch>`, `git remote`.
-- History details: `git show --format=... --name-status` and `git show <commit> -- <path>`.
+- Partial commits (F15): `git apply --cached` with a patch of the selected lines.
+- Sync (F2): `git fetch`, `git pull`, `git push`, `git push -u <remote> <branch>`, `git remote`.
 
 ## Partial Commits
 
@@ -127,7 +129,7 @@ The patch is applied to the freshly reset index with `git apply --cached`. The w
 
 ## Error Handling
 
-Errors are shown in plain language with Git's raw output behind a details toggle:
+Planned (F26): errors shown in plain language with Git's raw output behind a details toggle. Today the status line shows a short prefix plus Git's error text. Examples of the planned wording:
 
 - "This branch has no upstream branch."
 - "Pull could not complete because there are merge conflicts."
@@ -138,15 +140,15 @@ Errors are shown in plain language with Git's raw output behind a details toggle
 
 Two TOML files in `%APPDATA%\Surume`:
 
-- `settings.toml`: `left_column_width`, `git_path`, `default_open_dir`, `auto_fetch_enabled`, `auto_fetch_interval_min`.
+- `settings.toml`: `left_column_width`, `git_path`, `default_open_dir`, `auto_fetch_enabled`, `auto_fetch_interval_min`, `theme` (a theme key such as `matsuri`; unknown keys fall back to Matsuri).
 - `repositories.toml`: `repos` (recent list) and `active` (last active repository).
 
-Planned: write with wide-character file APIs so non-ASCII user folders work, and save when settings change instead of only on a clean exit.
+Files are opened with wide-character APIs so non-ASCII user folders work, and settings save as soon as they change. `git_path` and `default_open_dir` are saved but not used yet (F11).
 
 ## Build Layout
 
 - `build.bat` builds a debug executable; `build.bat release` builds an optimized one.
-- The executable goes to `bin/surume.exe`; intermediate files go to `obj/`, which is emptied at the start of every build.
+- The executable goes to `bin/surume.exe` (tests: `bin/surume_tests.exe`); intermediate files go to `obj/`, which is emptied at the start of every build.
 - Debug builds define `SURUME_DEBUG`, which enables `%APPDATA%\Surume\surume_debug.log` (overwritten on each launch).
 - `src/surume.rc` embeds `src/surume.ico` (16 to 256 px) as icon resource 1: the exe icon and the window/taskbar icon. The logo source is `docs/logo/surume.svg`; `docs/logo/make_icon.py` regenerates `surume.png` and `surume.ico` from it (needs Pillow and Edge). Rejected concepts are kept in `docs/logo/concepts/`.
 
@@ -155,6 +157,7 @@ Planned: write with wide-character file APIs so non-ASCII user folders work, and
 `build.bat test` builds `bin\surume_tests.exe` from `src\tests\` plus the non-GUI modules (`git`, `persistence`, `log`) and runs it. It returns non-zero if any check fails.
 
 - The tests create throwaway repositories under `%TEMP%\surume tests ë日\` (non-ASCII and spaces on purpose) and delete the folder afterwards.
-- Covered: repository root validation, command-line quoting and UTF-8 round trips through commit messages, status parsing (renames, non-ASCII and quoted names), diffs of untracked files, branch and log parsing, branch create/checkout/delete, and settings persistence in a non-ASCII folder.
-- Add a test with every Git feature: commit selection, partial-commit patches, discard, stash, amend.
+- Covered (78 checks): repository root validation, command-line quoting and UTF-8 round trips through commit messages, status parsing (renames, non-ASCII and quoted names, conflicts, ahead/behind), diffs of untracked files, branch and log parsing, branch create/switch/delete, commit selection, amend, discard, stash, commit details, and settings persistence (including theme) in a non-ASCII folder.
+- Add a test with every new Git feature: partial-commit patches, sync.
+- Debug builds take `--screenshot <file.bmp> [--theme <key>] [--select <changed file>]`: draw 90 frames, save the last one from the back buffer, and quit. It works while the PC is locked, when screen capture only sees a blank window.
 - Manual QA against repositories with: a clean tree, untracked files, deleted and renamed files, merge conflicts, detached `HEAD`, no remote, ahead/behind state, and a very large change set.

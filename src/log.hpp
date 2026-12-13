@@ -2,9 +2,9 @@
 
 #include <string>
 
-// Open surume_debug.log in dir (the app-data folder), overwriting the previous log.
-// Logging stays off if dir is empty, the file can't be opened, or this is a release build.
-void log_init(const std::string& dir);
+// Open surume_debug.log in directory (the app-data folder), overwriting the previous log.
+// Logging stays off if directory is empty, the file can't be opened, or this is a release build.
+void log_init(const std::string& directory);
 
 // Close the log file. Safe to call when the log was never opened.
 void log_shutdown();
