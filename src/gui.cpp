@@ -454,6 +454,25 @@ static void render_new_branch_modal(AppState& state)
     ImGui::EndPopup();
 }
 
+// Select name in the Delete Branch list (local branches but the current one, in list order).
+static void preselect_branch_to_delete(const AppState& state, const std::string& name)
+{
+    int index = 0;
+    for (const BranchInfo& branch : state.repo.branches)
+    {
+        if (branch.is_current || branch.location == BranchLocation::REMOTE)
+        {
+            continue;
+        }
+        if (branch.name == name)
+        {
+            delete_branch_selection = index;
+            return;
+        }
+        ++index;
+    }
+}
+
 static void delete_branch(AppState& state, const std::string& name)
 {
     LOG_INFO("DeleteBranchModal: deleting '%s'", name.c_str());
@@ -679,7 +698,7 @@ static void render_file_menu(AppState& state)
         return;
     }
 
-    if (ImGui::MenuItem("Open Repository...", nullptr, false, can_open_repos(state)))
+    if (ImGui::MenuItem("Open Repository...", "Ctrl+O", false, can_open_repos(state)))
     {
         request(state, RequestKind::OPEN_REPO_DIALOG);
     }
@@ -797,7 +816,7 @@ static void render_branch_menu(AppState& state)
     }
 
     bool has_repo = !state.active_repo.empty();
-    if (ImGui::MenuItem("New Branch...", nullptr, false, has_repo))
+    if (ImGui::MenuItem("New Branch...", "Ctrl+Shift+N", false, has_repo))
     {
         state.is_new_branch_modal_requested = true;
     }
@@ -1136,6 +1155,33 @@ static void checkout_branch(AppState& state, const BranchInfo& branch)
     state.requests.push_back(checkout);
 }
 
+// Right-click on a branch in the picker: switch, delete (local branches but the current one),
+// copy the name.
+static void render_branch_context_menu(AppState& state, const BranchInfo& branch)
+{
+    if (!ImGui::BeginPopupContextItem("##branchmenu"))
+    {
+        return;
+    }
+
+    if (ImGui::MenuItem("Switch to branch", nullptr, false, !branch.is_current))
+    {
+        checkout_branch(state, branch);
+    }
+    bool can_delete = !branch.is_current && branch.location != BranchLocation::REMOTE;
+    if (ImGui::MenuItem("Delete branch...", nullptr, false, can_delete))
+    {
+        preselect_branch_to_delete(state, branch.name);
+        state.is_delete_branch_modal_requested = true;
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Copy branch name"))
+    {
+        ImGui::SetClipboardText(branch.name.c_str());
+    }
+    ImGui::EndPopup();
+}
+
 static void render_branch_picker_popup(AppState& state)
 {
     ImGui::TextDisabled("Switch Branch");
@@ -1159,6 +1205,7 @@ static void render_branch_picker_popup(AppState& state)
                 checkout_branch(state, branch);
                 ImGui::CloseCurrentPopup();
             }
+            render_branch_context_menu(state, branch);
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%s", branch_marker(branch));
             ImGui::PopID();
@@ -1371,6 +1418,15 @@ static int count_ticked(const AppState& state)
         count += is_ticked(state, file) ? 1 : 0;
     }
     return count;
+}
+
+// Committing needs a summary and ticked files (amending may change only the message), and
+// nothing else changing the repository.
+static bool can_commit(const AppState& state)
+{
+    bool has_files = count_ticked(state) > 0 || state.is_amend;
+    return !state.active_repo.empty() && has_files && state.commit_summary[0] != '\0' &&
+        !state.is_mutation_running;
 }
 
 // x positions of the badge and the path, after the checkbox
@@ -1742,11 +1798,8 @@ static void render_commit_footer(AppState& state, float width)
 
     render_amend_checkbox(state);
 
-    // Amending may change only the message, so it doesn't need ticked files
     int ticked = count_ticked(state);
-    bool can_commit = has_repo && (ticked > 0 || state.is_amend) &&
-        state.commit_summary[0] != '\0' && !state.is_mutation_running;
-    ImGui::BeginDisabled(!can_commit);
+    ImGui::BeginDisabled(!can_commit(state));
     char label[COMMIT_LABEL_SIZE];
     const std::string& current = state.repo.head.name;
     const char* branch = current.empty() ? "branch" : current.c_str();
@@ -1765,6 +1818,10 @@ static void render_commit_footer(AppState& state, float width)
         commit(state);
     }
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        ImGui::SetTooltip("Ctrl+Enter");
+    }
 
     ImGui::EndDisabled();
     ImGui::EndChild();
@@ -1815,6 +1872,22 @@ static void render_commit_row(AppState& state, const CommitInfo& commit)
     {
         ImGui::SetScrollHereY();
         should_scroll_to_selection = false;
+    }
+    if (ImGui::BeginPopupContextItem("##commitmenu"))
+    {
+        if (ImGui::MenuItem("Copy SHA"))
+        {
+            ImGui::SetClipboardText(commit.full_hash.c_str());
+        }
+        if (ImGui::MenuItem("Copy short SHA"))
+        {
+            ImGui::SetClipboardText(commit.hash.c_str());
+        }
+        if (ImGui::MenuItem("Copy subject"))
+        {
+            ImGui::SetClipboardText(commit.subject.c_str());
+        }
+        ImGui::EndPopup();
     }
 
     ImGui::SetCursorPos(row_start);
@@ -2278,6 +2351,30 @@ static void render_splitter(AppState& state, float height)
 // App-wide keyboard shortcuts.
 static void handle_shortcuts(AppState& state)
 {
+    // Not under a modal or an open menu: their keys are theirs
+    if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+    {
+        return;
+    }
+
+    // Raw key state: the commit message box owns Enter while it has focus, and Ctrl+Enter
+    // should commit from there too
+    bool is_enter_pressed = ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+    if (ImGui::GetIO().KeyCtrl && is_enter_pressed && state.nav_mode == NavMode::CHANGES &&
+        can_commit(state))
+    {
+        commit(state);
+    }
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O) && can_open_repos(state))
+    {
+        request(state, RequestKind::OPEN_REPO_DIALOG);
+    }
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_N) &&
+        !state.active_repo.empty())
+    {
+        state.is_new_branch_modal_requested = true;
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_F5, false) && !state.active_repo.empty())
     {
         request(state, RequestKind::REFRESH);
