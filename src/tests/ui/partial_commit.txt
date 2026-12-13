@@ -1,0 +1,22 @@
+# Untick one line of a file, commit the rest; the unticked line stays a change
+open {repo}
+wait
+write a.txt ONE\ntwo\nthree\nfour\nFIVE\n
+key F5
+wait
+click a.txt
+wait
+expect diff ~ +ONE
+expect diff ~ +FIVE
+# Pick boxes: the hunk, then -one +ONE -five +FIVE. Leave the five -> FIVE change out.
+click ##pick #3
+click ##pick #4
+expect partial = 1
+click ##summary
+type Only the first line
+key ctrl+Enter
+wait
+expect_git show HEAD:a.txt | = ONE\ntwo\nthree\nfour\nfive
+expect files = 1
+expect diff ~ +FIVE
+expect diff !~ +ONE

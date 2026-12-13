@@ -24,9 +24,9 @@ constexpr float DROPDOWN_ARROW_SCALE = 0.6f; // of the font size
 constexpr float SPLITTER_WIDTH = 4.0f;
 constexpr float MIN_COLUMN_WIDTH = 160.0f;
 constexpr float MAX_COLUMN_WIDTH = 600.0f;
-constexpr float COMMIT_FOOTER_HEIGHT = 172.0f;
-constexpr float COMMIT_FOOTER_PADDING_X = 8.0f;
-constexpr float COMMIT_FOOTER_PADDING_Y = 6.0f;
+constexpr float COMMIT_FOOTER_HEIGHT = 184.0f; // with its padding
+constexpr float PANEL_PADDING_X = 8.0f; // inside the file list, history list and commit footer
+constexpr float PANEL_PADDING_Y = 6.0f;
 constexpr float COMMIT_DESCRIPTION_HEIGHT = 52.0f;
 constexpr float EMPTY_STATE_BUTTON_WIDTH = 200.0f;
 constexpr float EMPTY_HINT_Y_FRACTION = 0.45f;
@@ -591,6 +591,10 @@ static void render_new_branch_modal(AppState& state)
     ImGui::Text("Create from: %s", source);
     ImGui::Spacing();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::IsWindowAppearing())
+    {
+        ImGui::SetKeyboardFocusHere(); // type the name straight away
+    }
     bool is_enter_pressed = ImGui::InputTextWithHint("##newbranch", "Branch name",
         new_branch_name, sizeof(new_branch_name), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::Spacing();
@@ -980,7 +984,10 @@ static void render_repository_menu(AppState& state)
     render_sync_menu_items(state);
     ImGui::Separator();
     bool can_discard = has_repo && !state.repo.files.empty() && !state.is_mutation_running;
-    if (ImGui::MenuItem("Discard all changes...", nullptr, false, can_discard))
+    // "..." only when a confirmation follows
+    const char* discard_all_label = state.settings.is_discard_confirmed ?
+        "Discard all changes..." : "Discard all changes";
+    if (ImGui::MenuItem(discard_all_label, nullptr, false, can_discard))
     {
         request_discard(state, "");
     }
@@ -1695,7 +1702,9 @@ static void render_file_context_menu(AppState& state, const FileStatus& file)
         request_text(state, RequestKind::MARK_RESOLVED, file.path);
     }
     ImGui::Separator();
-    if (ImGui::MenuItem("Discard changes...", nullptr, false, !state.is_mutation_running))
+    const char* discard_label = state.settings.is_discard_confirmed ? "Discard changes..." :
+        "Discard changes";
+    if (ImGui::MenuItem(discard_label, nullptr, false, !state.is_mutation_running))
     {
         request_discard(state, file.path);
     }
@@ -1751,7 +1760,9 @@ static void render_file_row(AppState& state, int index, const FileRowLayout& lay
     }
 
     bool is_selected = state.selected_file_path == file.path;
-    ImVec2 row_size = ImVec2(layout.path_width, ImGui::GetFrameHeight());
+    // Text height: the row already sits at the checkbox's text baseline, and the highlight
+    // grows by the item spacing to fill the row
+    ImVec2 row_size = ImVec2(layout.path_width, ImGui::GetTextLineHeight());
     if (ImGui::Selectable(display_path.c_str(), is_selected, ImGuiSelectableFlags_None,
         row_size) && !is_selected)
     {
@@ -2049,11 +2060,18 @@ static void render_amend_checkbox(AppState& state)
     }
 }
 
-static void render_commit_footer(AppState& state, float width)
+// The padding inside the left column's panels. Pop it after BeginChild.
+static void push_panel_padding()
 {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-        ImVec2(scaled(COMMIT_FOOTER_PADDING_X), scaled(COMMIT_FOOTER_PADDING_Y)));
-    ImGui::BeginChild("##commitfooter", ImVec2(width, scaled(COMMIT_FOOTER_HEIGHT)), false,
+        ImVec2(scaled(PANEL_PADDING_X), scaled(PANEL_PADDING_Y)));
+}
+
+static void render_commit_footer(AppState& state, float width)
+{
+    push_panel_padding();
+    ImGui::BeginChild("##commitfooter", ImVec2(width, scaled(COMMIT_FOOTER_HEIGHT)),
+        ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
     bool has_repo = !state.active_repo.empty();
@@ -2109,8 +2127,10 @@ static void render_changes_tab(AppState& state)
     ImVec2 available = ImGui::GetContentRegionAvail();
 
     float list_height = available.y - scaled(COMMIT_FOOTER_HEIGHT);
+    push_panel_padding();
     ImGui::BeginChild("##filelist", ImVec2(available.x, list_height),
-        false);
+        ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
     render_file_list(state);
     ImGui::EndChild();
 
@@ -2215,7 +2235,10 @@ static void handle_history_keys(AppState& state)
 
 static void render_history_tab(AppState& state)
 {
-    ImGui::BeginChild("##historylist", ImGui::GetContentRegionAvail(), false);
+    push_panel_padding();
+    ImGui::BeginChild("##historylist", ImGui::GetContentRegionAvail(),
+        ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
 
     if (state.active_repo.empty())
     {

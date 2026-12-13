@@ -1,0 +1,31 @@
+# The filter narrows the list; arrow keys move the selection
+open {repo}
+wait
+write a.txt changed a\n
+write b.txt changed b\n
+write c.txt changed c\n
+key F5
+wait
+click a.txt
+wait
+key DownArrow
+wait
+expect selected = b.txt
+key DownArrow
+wait
+expect selected = c.txt
+key UpArrow
+wait
+expect selected = b.txt
+click ##filter
+type c.t
+frames 2
+expect_item c.txt
+expect_no_item a.txt
+click ##tickall
+expect ticked = 2
+click ##filter
+key ctrl+A
+key Backspace
+frames 2
+expect_item a.txt

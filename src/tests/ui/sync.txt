@@ -1,0 +1,37 @@
+# Push, fetch and pull against a bare remote; publish a new branch
+open {repo}
+wait
+expect upstream = origin/main
+write a.txt local change\n
+key F5
+wait
+click ##summary
+type Local change
+key ctrl+Enter
+wait
+expect ahead = 1
+click ~Push
+wait
+expect ahead = 0
+expect status =
+expect_git rev-parse origin/main | != 
+# Someone else pushes; fetch shows we're behind, pull brings it in
+git clone -q {remote} {work}\other
+git -C {work}\other -c user.name=O -c user.email=o@x commit -q --allow-empty -m "Their commit"
+git -C {work}\other push -q
+click ~Fetch
+wait
+expect behind = 1
+click ~Pull
+wait
+expect behind = 0
+expect_git log -1 --format=%s | = Their commit
+# A new branch has no upstream: the button publishes it
+git switch -q -c topic
+key F5
+wait
+expect upstream =
+click ~Publish
+wait
+expect upstream = origin/topic
+expect_git ls-remote origin topic | ~ refs/heads/topic

@@ -1,0 +1,38 @@
+# Switching with uncommitted changes asks first; Stash and switch carries them
+open {repo}
+wait
+git branch other
+key F5
+wait
+write b.txt changed\n
+key F5
+wait
+expect files = 1
+click ##branchbutton
+click ~  other
+expect popups ~ Switch Branch
+click Stash and switch
+wait
+expect branch = other
+expect files = 0
+expect stashes = 1
+# Back on main, the stash shows and restores
+click ##branchbutton
+click ~  main
+wait
+expect branch = main
+expect_item Stashed changes
+click Stashed changes
+wait
+expect stash_diff ~ +changed
+click Restore
+wait
+expect stashes = 0
+expect files = 1
+# Switch anyway keeps the change in the working tree
+click ##branchbutton
+click ~  other
+click Switch anyway
+wait
+expect branch = other
+expect files = 1

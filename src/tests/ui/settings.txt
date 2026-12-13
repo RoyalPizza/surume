@@ -1,0 +1,30 @@
+# Settings: theme, auto-fetch and confirmations save and apply
+open {repo}
+wait
+click File
+click Settings...
+expect popups ~ Settings
+click ##theme
+click Graphite
+click discarding changes
+click Save
+wait
+expect theme = graphite
+expect popups !~ Settings
+screenshot {work}\graphite.bmp
+# Discard now happens without asking
+write a.txt gone\n
+key F5
+wait
+rclick a.txt
+click Discard changes
+wait
+expect files = 0
+# Cancel throws edits away
+click File
+click Settings...
+click ##theme
+click Daylight
+click Cancel
+wait
+expect theme = graphite

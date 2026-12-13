@@ -1,0 +1,42 @@
+# Create, switch and delete branches through the menus, the picker and the shortcut
+open {repo}
+wait
+click Branch
+click New Branch...
+expect popups ~ New Branch
+type feature/one
+key Enter
+wait
+expect branch = feature/one
+expect status =
+# The picker lists both; switch back to main
+click ##branchbutton
+click ~  main
+wait
+expect branch = main
+# Shortcut, then an invalid name shows an error and keeps the dialog
+key ctrl+shift+N
+expect popups ~ New Branch
+type bad..name
+click Create Branch
+wait
+expect branch = main
+expect status != 
+key Escape
+frames 3
+expect popups !~ New Branch
+# Delete from the picker's right-click menu
+click ##branchbutton
+rclick ~  feature/one
+click Delete branch...
+expect popups ~ Delete Branch
+click Delete
+wait
+expect branches !~ feature/one
+expect_git branch --list feature/one | =
+# The current branch can't be deleted from its menu
+click ##branchbutton
+rclick ~* main
+expect_disabled Delete branch...
+key Escape
+key Escape

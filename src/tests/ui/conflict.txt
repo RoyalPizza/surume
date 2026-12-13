@@ -1,0 +1,58 @@
+# Pull into a conflict, resolve it, continue the merge; then abort one
+open {repo}
+wait
+git config pull.rebase false
+git clone -q {remote} {work}\other
+write {work}\other\b.txt their bee\n
+git -C {work}\other -c user.name=O -c user.email=o@x commit -q -am "Their bee"
+git -C {work}\other push -q
+write b.txt our bee\n
+git commit -q -am "Our bee"
+key F5
+wait
+# Pushing is refused: the remote moved on. Fetch, then the button pulls.
+click ~Push
+wait
+expect status ~ Pull first
+key ctrl+shift+T
+wait
+expect behind = 1
+click ~Pull
+wait
+expect operation = merge
+expect status != 
+expect_disabled Continue merge
+# Commit is blocked while conflicted
+click ##summary
+type Should not commit
+expect_disabled ~Commit
+# Resolve in an "editor", mark resolved, continue
+write b.txt merged bee\n
+rclick b.txt
+click Mark as resolved
+wait
+expect_enabled Continue merge
+click Continue merge
+wait
+expect operation = none
+expect files = 0
+expect_git show HEAD:b.txt | = merged bee
+expect_git rev-list --parents -n 1 HEAD | ~  
+# Second round: conflict again, then abort
+write {work}\other\b.txt their bee 2\n
+git -C {work}\other -c user.name=O -c user.email=o@x commit -q -am "Their bee 2"
+git -C {work}\other push -q
+write b.txt our bee 2\n
+git commit -q -am "Our bee 2"
+key F5
+wait
+key ctrl+shift+T
+wait
+click ~Pull
+wait
+expect operation = merge
+click Abort merge
+wait
+expect operation = none
+expect files = 0
+expect_git show HEAD:b.txt | = our bee 2

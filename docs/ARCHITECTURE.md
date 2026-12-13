@@ -27,6 +27,7 @@
 - `model`: header-only data types and `AppState`.
 - `theme`: the themes: Dear ImGui style and colours, Git status colours, the canvas pattern, the Japanese title. `main.cpp` applies a theme and picks its font; `gui` reads `theme_colors()`.
 - `persistence`: `settings.toml` and `repositories.toml` via tomlc17.
+- `driver`: debug and profile builds only (`SURUME_TOOLS`): plays a UI script against the GUI (see Testing). `main.cpp` calls it before each `ImGui::NewFrame`.
 - `log`: debug-only log file (`SURUME_DEBUG`). User-visible results go through `AppState::status_message`.
 
 ## Frame Loop
@@ -146,7 +147,7 @@ Files are opened with wide-character APIs so non-ASCII user folders work, and se
 
 ## Build Layout
 
-- `build.bat` builds a debug executable; `build.bat release` builds an optimized one; `build.bat profile` builds an optimized one with the measuring tools (`SURUME_TOOLS`: `--profile`, `--screenshot`).
+- `build.bat` builds a debug executable; `build.bat release` builds an optimized one; `build.bat profile` builds an optimized one with the measuring tools (`SURUME_TOOLS`: `--profile`, `--screenshot`, `--drive`).
 - The executable goes to `bin/surume.exe` (tests: `bin/surume_tests.exe`); intermediate files go to `obj/`, which is emptied at the start of every build.
 - Debug builds define `SURUME_DEBUG`, which enables `%APPDATA%\Surume\surume_debug.log` (overwritten on each launch).
 - `src/surume.rc` embeds `src/surume.ico` (16 to 256 px) as icon resource 1: the exe icon and the window/taskbar icon. The logo source is `docs/logo/surume.svg`; `docs/logo/make_icon.py` regenerates `surume.png` and `surume.ico` from it (needs Pillow and Edge). Rejected concepts are kept in `docs/logo/concepts/`.
@@ -160,4 +161,5 @@ Files are opened with wide-character APIs so non-ASCII user folders work, and se
 - Add a test with every new Git feature.
 - `--profile <report.txt>` (debug and profile builds) waits for the repository and `--select` diff, times 240 frames' CPU work, and writes startup, frame times, memory checkpoints and every job's worker time.
 - Debug builds take `--screenshot <file.bmp> [--theme <key>] [--select <changed file>]`: draw 90 frames, save the last one from the back buffer, and quit. It works while the PC is locked, when screen capture only sees a blank window.
+- **UI scripts.** `powershell -File src\tests\ui\run.ps1 [-Names a,b]` (debug or profile build) plays every `src\tests\ui\*.txt` against the real GUI: each gets a fresh repository with a bare remote and its own settings folder (`--data`), and the report says which line failed, with a screenshot. `driver.cpp` (`--drive <script> --report <file>`) clicks, types and presses keys through Dear ImGui's input queue, so it works with the PC locked and never moves the real mouse. It finds items by label through Dear ImGui's test engine hooks (`IMGUI_ENABLE_TEST_ENGINE`, debug and profile builds only), and checks app state (`expect branch = main`) and Git (`expect_git log -1 --format=%s | = Subject`). Folder pickers take the script's answer, and Explorer, terminals and editors are skipped. The command list is at the top of `driver.cpp`. Covered: commit, partial commit, ticking, amend, discard, stash, branches (create, switch, delete, switch with changes), push, fetch, pull, publish, a merge conflict continued and aborted, history, settings, clone, the repository picker, the filter and arrow keys, odd file names, an empty repository, detached `HEAD`, repeated clicks while busy, and window sizes and DPI changes. Add a script with every new UI flow.
 - Manual QA against repositories with: a clean tree, untracked files, deleted and renamed files, merge conflicts, detached `HEAD`, no remote, ahead/behind state, and a very large change set.

@@ -1,0 +1,21 @@
+# A brand new repository: no commits, no branch yet
+git init -q {work}\fresh
+open {work}\fresh
+wait
+expect repo = fresh
+expect commits = 0
+write {work}\fresh\first.txt hello\n
+key F5
+wait
+expect files = 1
+click ##summary
+type First
+key ctrl+Enter
+wait
+expect status =
+expect files = 0
+expect commits = 1
+key ctrl+2
+click ##commit #0
+wait
+expect commit ~ First

@@ -1,0 +1,26 @@
+# History: select commits, files in a commit and their diffs; keyboard moves the selection
+open {repo}
+wait
+key ctrl+2
+expect nav = history
+expect commits = 2
+click ##commit #0
+wait
+expect commit ~ Second commit
+expect_item c.txt
+click c.txt
+wait
+expect commit_file = c.txt
+expect commit_diff ~ +sea
+click ##commit #1
+wait
+expect commit ~ First commit
+expect commit_file =
+key UpArrow
+wait
+expect commit ~ Second commit
+key DownArrow
+wait
+expect commit ~ First commit
+key ctrl+1
+expect nav = changes

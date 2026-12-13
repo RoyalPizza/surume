@@ -1,0 +1,21 @@
+# Stash everything, look at it, drop it
+open {repo}
+wait
+write a.txt stashed\n
+write extra.txt untracked\n
+key F5
+wait
+click Branch
+click Stash all changes
+wait
+expect files = 0
+expect stashes = 1
+click Stashed changes
+wait
+expect stash_diff ~ stashed
+click Discard...
+expect popups ~ Discard Stash
+click Discard
+wait
+expect stashes = 0
+expect_no_item Stashed changes

@@ -1,0 +1,31 @@
+# Discard one file from its menu, then everything from the Repository menu
+open {repo}
+wait
+write a.txt changed\n
+write b.txt changed\n
+write untracked.txt new\n
+key F5
+wait
+expect files = 3
+rclick a.txt
+click Discard changes...
+expect popups ~ Discard Changes
+click Discard
+wait
+expect files = 2
+expect_git status --porcelain | !~ a.txt
+click Repository
+click Discard all changes...
+click Discard
+wait
+expect files = 0
+expect_git status --porcelain | =
+# Cancel leaves the change
+write b.txt again\n
+key F5
+wait
+rclick b.txt
+click Discard changes...
+click Cancel
+wait
+expect files = 1

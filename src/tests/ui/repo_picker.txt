@@ -1,0 +1,23 @@
+# Two repositories in the picker: switch, remove the other; a missing one is marked
+git clone -q {remote} {work}\second
+open {work}\second
+wait
+open {repo}
+wait
+expect repo = repo
+expect recent = 2
+click ##repobutton
+click second
+wait
+expect repo = second
+click ##repobutton
+rclick repo
+click Remove from list
+frames 3
+expect recent = 1
+key Escape
+# Opening a folder that isn't a repository says so
+open {work}
+wait
+expect repo = second
+expect status != 

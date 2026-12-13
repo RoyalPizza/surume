@@ -1,0 +1,31 @@
+# Untick a file, commit the others; tick-all; the commit button follows the count
+open {repo}
+wait
+write a.txt changed a\n
+write b.txt changed b\n
+write new.txt brand new\n
+key F5
+wait
+expect files = 3
+expect ticked = 3
+expect_item ~Commit 3 files to main
+click ##tick @ b.txt
+expect ticked = 2
+expect_item ~Commit 2 files to main
+# no summary yet: disabled
+expect_disabled ~Commit 2 files
+click ##summary
+type Two files
+expect_enabled ~Commit 2 files
+click ~Commit 2 files to main
+wait
+expect files = 1
+expect_git show --stat --format= HEAD | ~ new.txt
+expect_git show --stat --format= HEAD | !~ b.txt
+# b.txt is left, still unticked
+expect ticked = 0
+click ##tickall
+expect ticked = 1
+click ##tickall
+expect ticked = 0
+expect_item ~Commit 0 files

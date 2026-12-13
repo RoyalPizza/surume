@@ -1,0 +1,32 @@
+# Window sizes and DPI changes keep the layout working
+open {repo}
+wait
+write a.txt changed\n
+key F5
+wait
+click a.txt
+wait
+window maximize
+frames 10
+screenshot {work}\maximized.bmp
+window restore
+frames 10
+window size 640 400
+frames 10
+screenshot {work}\small.bmp
+expect_item a.txt
+window dpi 144
+frames 10
+screenshot {work}\dpi144.bmp
+click a.txt
+expect_item ##summary
+window dpi 96
+frames 10
+window size 1280 800
+frames 10
+window minimize
+frames 10
+window restore
+frames 10
+expect_item a.txt
+screenshot {work}\restored.bmp

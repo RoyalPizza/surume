@@ -29,15 +29,16 @@ rem Third-party headers are external: their warnings can't fail our /WX build
 set INCLUDES=/I src /external:W0 /external:I %IMGUI% /external:I %IMGUI%\backends /external:I %TOML%
 set DEFINES=/DUNICODE /D_UNICODE
 
-rem profile: an optimized build with the measuring tools (--profile, --screenshot)
+rem profile: an optimized build with the measuring tools (--profile, --screenshot, --drive).
+rem The tools hook Dear ImGui's test engine interface (IMGUI_ENABLE_TEST_ENGINE).
 if "%1"=="release" (
     set CFG=/O2 /MD /DNDEBUG
     set LINKCFG=
 ) else if "%1"=="profile" (
-    set CFG=/O2 /Zi /MD /DNDEBUG /DSURUME_TOOLS
+    set CFG=/O2 /Zi /MD /DNDEBUG /DSURUME_TOOLS /DIMGUI_ENABLE_TEST_ENGINE
     set LINKCFG=/DEBUG
 ) else (
-    set CFG=/Od /Zi /RTC1 /MDd /D_DEBUG /DSURUME_DEBUG /DSURUME_TOOLS
+    set CFG=/Od /Zi /RTC1 /MDd /D_DEBUG /DSURUME_DEBUG /DSURUME_TOOLS /DIMGUI_ENABLE_TEST_ENGINE
     set LINKCFG=/DEBUG
 )
 

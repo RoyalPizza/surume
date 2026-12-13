@@ -1,3 +1,4 @@
+#include "driver.hpp"
 #include "git.hpp"
 #include "gui.hpp"
 #include "jobs.hpp"
@@ -111,6 +112,9 @@ struct DebugOptions
     std::string theme;           // empty: the theme from settings
     std::string select_path;     // empty: no file selected
     std::string profile_path;    // empty: no profiling
+    std::string drive_path;      // empty: no UI script (see driver.hpp)
+    std::string report_path;     // where the UI script's report goes
+    std::string data_dir;        // empty: %APPDATA%\Surume\, else settings live here
 };
 
 // What --profile measured, in milliseconds since WinMain started unless noted
@@ -937,10 +941,15 @@ static void handle_resize(Window& window)
     create_render_target(window);
 }
 
-static void begin_frame()
+static void begin_frame(AppState& state)
 {
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
+#ifdef SURUME_TOOLS
+    driver_before_frame(state, main_window.hwnd); // after the backend, so its input wins
+#else
+    (void)state;
+#endif
     ImGui::NewFrame();
 }
 
@@ -1072,11 +1081,34 @@ static void window_shutdown(Window& window)
 // Shell
 // -------------------------------------------------------------------------
 
+// A scripted UI run (--drive) mustn't open Explorer, terminals or editors: log what was asked
+// for instead. Returns true when the action is skipped.
+static bool is_shell_skipped(const char* action, const std::string& path)
+{
+#ifdef SURUME_TOOLS
+    if (driver_is_running())
+    {
+        LOG_INFO("driver: skipped %s '%s'", action, path.c_str());
+        return true;
+    }
+#else
+    (void)action;
+    (void)path;
+#endif
+    return false;
+}
+
 // Show the folder picker, starting in start_folder when it exists (empty: the dialog's own
 // choice, usually the last folder used). Returns false if cancelled or failed; UTF-8 paths.
 static bool pick_folder(HWND parent, const wchar_t* title, const std::string& start_folder,
     std::string& folder)
 {
+#ifdef SURUME_TOOLS
+    if (driver_is_running())
+    {
+        return driver_take_folder_answer(folder); // a real picker would block the script
+    }
+#endif
     IFileDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&dialog));
@@ -1138,6 +1170,10 @@ static bool pick_folder(HWND parent, const wchar_t* title, const std::string& st
 static void open_in_editor(AppState& state, const std::string& path)
 {
     LOG_INFO("open_in_editor '%s'", path.c_str());
+    if (is_shell_skipped("open_in_editor", path))
+    {
+        return;
+    }
     const std::string& editor = state.settings.editor_path;
     HINSTANCE result;
     if (editor.empty())
@@ -1162,6 +1198,10 @@ static void open_in_editor(AppState& state, const std::string& path)
 static void open_in_explorer(const std::string& path)
 {
     LOG_INFO("open_in_explorer '%s'", path.c_str());
+    if (is_shell_skipped("open_in_explorer", path))
+    {
+        return;
+    }
     std::vector<wchar_t> wide_path = to_wide(path);
     ShellExecuteW(nullptr, L"explore", wide_path.data(), nullptr, nullptr, SW_SHOWDEFAULT);
 }
@@ -1169,6 +1209,10 @@ static void open_in_explorer(const std::string& path)
 // Open Explorer on the folder containing path, with the file selected.
 static void show_in_explorer(const std::string& path)
 {
+    if (is_shell_skipped("show_in_explorer", path))
+    {
+        return;
+    }
     std::string windows_path = path;
     for (char& c : windows_path)
     {
@@ -1184,6 +1228,10 @@ static void show_in_explorer(const std::string& path)
 static void open_in_terminal(HWND parent, const std::string& path)
 {
     LOG_INFO("open_in_terminal '%s'", path.c_str());
+    if (is_shell_skipped("open_in_terminal", path))
+    {
+        return;
+    }
     std::vector<wchar_t> wide_path = to_wide(path);
 
     // Prefer Windows Terminal, fall back to cmd.exe
@@ -2200,7 +2248,8 @@ static void handle_requests(AppState& state, Window& window, const std::string& 
 }
 
 #ifdef SURUME_TOOLS
-// Read --screenshot and --theme from the command line. Unknown arguments are ignored.
+// Read the tool options (see DebugOptions) from the command line. Unknown arguments are
+// ignored.
 static void parse_debug_options(DebugOptions& options)
 {
     int count = 0;
@@ -2227,6 +2276,22 @@ static void parse_debug_options(DebugOptions& options)
         else if (wcscmp(args[i], L"--profile") == 0)
         {
             options.profile_path = to_utf8(args[i + 1]);
+        }
+        else if (wcscmp(args[i], L"--drive") == 0)
+        {
+            options.drive_path = to_utf8(args[i + 1]);
+        }
+        else if (wcscmp(args[i], L"--report") == 0)
+        {
+            options.report_path = to_utf8(args[i + 1]);
+        }
+        else if (wcscmp(args[i], L"--data") == 0)
+        {
+            options.data_dir = to_utf8(args[i + 1]);
+            if (!options.data_dir.empty() && options.data_dir.back() != '\\')
+            {
+                options.data_dir += '\\';
+            }
         }
     }
     LocalFree(args);
@@ -2401,6 +2466,22 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 #endif
     ImGui_ImplWin32_EnableDpiAwareness();
     std::string app_data_dir = get_app_data_dir();
+#ifdef SURUME_TOOLS
+    DebugOptions debug_options;
+    parse_debug_options(debug_options);
+    if (!debug_options.data_dir.empty())
+    {
+        app_data_dir = debug_options.data_dir;
+        CreateDirectoryW(to_wide(app_data_dir).data(), nullptr);
+    }
+    bool is_drive_run = !debug_options.drive_path.empty();
+    if (is_drive_run)
+    {
+        // An assert must end a scripted run, not wait on a dialog nobody will see
+        _set_error_mode(_OUT_TO_STDERR);
+        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    }
+#endif
     log_init(app_data_dir);
     LOG_INFO("=== Surume starting === app data '%s'", app_data_dir.c_str());
 
@@ -2409,8 +2490,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     main_window.theme = theme_from_settings(state.settings);
     main_window.theme_setting = state.settings.theme;
 #ifdef SURUME_TOOLS
-    DebugOptions debug_options;
-    parse_debug_options(debug_options);
     if (!debug_options.theme.empty() && !theme_from_key(debug_options.theme, main_window.theme))
     {
         LOG_WARN("--theme: unknown theme '%s'", debug_options.theme.c_str());
@@ -2427,6 +2506,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     }
 #ifdef SURUME_TOOLS
     profile.private_after_window = private_megabytes();
+    if (is_drive_run)
+    {
+        std::string report = debug_options.report_path.empty() ?
+            debug_options.drive_path + ".report.txt" : debug_options.report_path;
+        if (!driver_start(debug_options.drive_path, report))
+        {
+            LOG_ERROR("--drive: could not read '%s'", debug_options.drive_path.c_str());
+            is_drive_run = false;
+        }
+    }
 #endif
     if (!jobs_start())
     {
@@ -2444,7 +2533,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     while (true)
     {
 #ifdef SURUME_TOOLS
-        if (is_screenshot_run || is_profile_run)
+        if (is_screenshot_run || is_profile_run || is_drive_run)
         {
             active_frames = ACTIVE_FRAMES; // keep drawing, even while occluded
             main_window.is_occluded = false;
@@ -2487,7 +2576,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
             Sleep(DEVICE_RETRY_MILLISECONDS); // the GPU isn't back yet
             continue;
         }
-        begin_frame();
+        begin_frame(state);
         state.title_bar.icon_texture = main_window.icon_texture;
         state.title_bar.is_maximized = IsZoomed(main_window.hwnd) != 0;
         state.title_bar.hovered = main_window.hovered_button;
@@ -2537,6 +2626,18 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         {
             save_screenshot(main_window, debug_options.screenshot_path);
             main_window.is_quit_requested = true;
+        }
+        if (is_drive_run)
+        {
+            std::string shot = driver_take_screenshot_path();
+            if (!shot.empty())
+            {
+                save_screenshot(main_window, shot);
+            }
+            if (driver_is_finished())
+            {
+                main_window.is_quit_requested = true;
+            }
         }
 #endif
         present(main_window);

@@ -1,0 +1,15 @@
+# Clone the remote into a new folder; the clone opens
+click File
+click Clone Repository...
+expect popups ~ Clone Repository
+click ##cloneurl
+type {remote}
+folder_answer {work}
+click Browse...
+frames 3
+click Clone
+wait
+expect repo ~ remote
+expect branch = main
+expect commits = 2
+expect recent = 1

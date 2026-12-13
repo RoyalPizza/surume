@@ -1,0 +1,39 @@
+# Unusual files: Japanese and spaced names, binary, renamed, deleted
+open {repo}
+wait
+write "日本語 ファイル.txt" こんにちは\n
+write "with space.txt" spaced\n
+git mv c.txt renamed.txt
+remove b.txt
+key F5
+wait
+expect files = 4
+click 日本語 ファイル.txt
+wait
+expect diff ~ +こんにちは
+click with space.txt
+wait
+expect diff ~ +spaced
+click ~renamed.txt
+wait
+click b.txt
+wait
+expect diff ~ -bee
+click ##summary
+type Odd files
+key ctrl+Enter
+wait
+expect files = 0
+expect_git ls-files | ~ 日本語 ファイル.txt
+expect_git ls-files | !~ b.txt
+expect_git log -1 --format= --name-status | ~ renamed.txt
+# Discard a deletion brings the file back
+remove a.txt
+key F5
+wait
+rclick a.txt
+click Discard changes...
+click Discard
+wait
+expect files = 0
+expect_git status --porcelain | =

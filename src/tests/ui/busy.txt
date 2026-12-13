@@ -1,0 +1,34 @@
+# Clicking while work runs: double commit, switching repository mid-load, detached HEAD
+open {repo}
+wait
+write a.txt one change\n
+key F5
+wait
+click ##summary
+type Once
+key ctrl+Enter
+key ctrl+Enter
+key ctrl+Enter
+wait
+expect_git rev-list --count HEAD | = 3
+expect files = 0
+# Detached HEAD: no branch name, sync explains, history still works
+git checkout -q --detach HEAD~1
+key F5
+wait
+expect branch =
+expect_item No Branch
+key ctrl+2
+expect commits = 2
+key ctrl+1
+git checkout -q main
+key F5
+wait
+expect branch = main
+# Refresh spam
+key F5
+key F5
+key F5
+key F5
+wait
+expect status =

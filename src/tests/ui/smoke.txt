@@ -1,0 +1,22 @@
+# Open a repository, look at a change and commit it
+open {repo}
+wait
+expect repo = repo
+expect branch = main
+expect files = 0
+write a.txt one\ntwo\nTHREE\nfour\nfive\n
+key F5
+wait
+expect files = 1
+click a.txt
+wait
+expect selected = a.txt
+expect diff ~ +THREE
+click ##summary
+type Change three
+expect summary = Change three
+click ~Commit 1 file to main
+wait
+expect files = 0
+expect_git log -1 --format=%s | = Change three
+screenshot {work}\smoke.bmp

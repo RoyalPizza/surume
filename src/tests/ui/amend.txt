@@ -1,0 +1,23 @@
+# Amend fills in the last message and replaces the last commit
+open {repo}
+wait
+git switch -q -c local-only
+git commit -q --allow-empty -m "Unpushed message"
+key F5
+wait
+click Amend last commit
+wait
+expect amend = 1
+expect summary = Unpushed message
+write b.txt amended in\n
+key F5
+wait
+click ##summary
+key ctrl+A
+type Amended message
+click ~Amend last commit (
+wait
+expect amend = 0
+expect_git log -1 --format=%s | = Amended message
+expect_git log -1 --format=%B | !~ Unpushed
+expect_git rev-list --count HEAD | = 3
