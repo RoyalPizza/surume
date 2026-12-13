@@ -30,6 +30,9 @@ enum class JobKind
     PULL,            // text: remote, for the label
     PUSH,            // text: remote, text2: upstream branch without the remote
     PUBLISH,         // text: remote, text2: branch
+    MARK_RESOLVED,   // paths: conflicted files
+    CONTINUE_OPERATION, // continue the merge, rebase, cherry-pick or revert in progress
+    ABORT_OPERATION, // abort it
 };
 
 struct Job

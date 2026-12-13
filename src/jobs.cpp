@@ -39,6 +39,9 @@ static bool is_mutation(JobKind kind)
         case JobKind::PULL:
         case JobKind::PUSH:
         case JobKind::PUBLISH:
+        case JobKind::MARK_RESOLVED:
+        case JobKind::CONTINUE_OPERATION:
+        case JobKind::ABORT_OPERATION:
             return true;
         case JobKind::FIND_GIT:
         case JobKind::OPEN_REPO:
@@ -102,6 +105,12 @@ static const char* job_label(JobKind kind)
             return "Pushing";
         case JobKind::PUBLISH:
             return "Publishing branch";
+        case JobKind::MARK_RESOLVED:
+            return "Marking resolved";
+        case JobKind::CONTINUE_OPERATION:
+            return "Continuing";
+        case JobKind::ABORT_OPERATION:
+            return "Aborting";
     }
     return "Working";
 }
@@ -302,6 +311,30 @@ static void run_job(const Job& job, JobResult& result)
             bool is_success = git_publish(job.repo_path, job.text, job.text2, git_result,
                 &cancel_requested);
             finish_network(job, is_success, git_result, result);
+            break;
+        }
+
+        case JobKind::MARK_RESOLVED:
+        {
+            bool is_success = git_mark_resolved(job.repo_path, job.paths, git_result);
+            finish_mutation(job, is_success, git_result, result);
+            break;
+        }
+
+        // The operation is looked up now: the snapshot the GUI saw may be stale
+        case JobKind::CONTINUE_OPERATION:
+        {
+            bool is_success = git_continue_operation(job.repo_path,
+                git_get_operation(job.repo_path), git_result);
+            finish_mutation(job, is_success, git_result, result);
+            break;
+        }
+
+        case JobKind::ABORT_OPERATION:
+        {
+            bool is_success = git_abort_operation(job.repo_path,
+                git_get_operation(job.repo_path), git_result);
+            finish_mutation(job, is_success, git_result, result);
             break;
         }
     }

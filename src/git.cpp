@@ -444,6 +444,96 @@ bool git_publish(const std::string& repo_path, const std::string& remote,
     return git_run_network(repo_path, { "push", "-u", remote, branch }, result, cancel);
 }
 
+static bool run_with_pathspec(const std::string& repo_path, std::vector<std::string> args,
+    const std::vector<std::string>& paths, GitResult& result);
+
+// The files Git keeps in its directory while each operation is in progress
+struct OperationMarker
+{
+    const char* git_path;
+    RepoOperation operation;
+};
+
+constexpr OperationMarker OPERATION_MARKERS[] = {
+    { "rebase-merge", RepoOperation::REBASE },
+    { "rebase-apply", RepoOperation::REBASE },
+    { "MERGE_HEAD", RepoOperation::MERGE },
+    { "CHERRY_PICK_HEAD", RepoOperation::CHERRY_PICK },
+    { "REVERT_HEAD", RepoOperation::REVERT },
+};
+
+RepoOperation git_get_operation(const std::string& repo_path)
+{
+    GitResult result;
+    if (!git_run(repo_path, { "rev-parse", "--absolute-git-dir" }, result))
+    {
+        return RepoOperation::NONE;
+    }
+
+    std::string git_dir = trim_end(result.output);
+    for (const OperationMarker& marker : OPERATION_MARKERS)
+    {
+        std::string path = git_dir + "/" + marker.git_path;
+        if (GetFileAttributesW(to_wide(path).data()) != INVALID_FILE_ATTRIBUTES)
+        {
+            return marker.operation;
+        }
+    }
+    return RepoOperation::NONE;
+}
+
+bool git_mark_resolved(const std::string& repo_path, const std::vector<std::string>& paths,
+    GitResult& result)
+{
+    return run_with_pathspec(repo_path, { "add" }, paths, result);
+}
+
+bool git_continue_operation(const std::string& repo_path, RepoOperation operation,
+    GitResult& result)
+{
+    // core.editor=true: take the prepared message instead of opening an editor nobody sees
+    switch (operation)
+    {
+        case RepoOperation::NONE:
+            result = {};
+            result.error_output = "Nothing to continue.";
+            return false;
+        case RepoOperation::MERGE:
+            return git_run(repo_path, { "commit", "--no-edit" }, result);
+        case RepoOperation::REBASE:
+            return git_run(repo_path, { "-c", "core.editor=true", "rebase", "--continue" },
+                result);
+        case RepoOperation::CHERRY_PICK:
+            return git_run(repo_path, { "-c", "core.editor=true", "cherry-pick", "--continue" },
+                result);
+        case RepoOperation::REVERT:
+            return git_run(repo_path, { "-c", "core.editor=true", "revert", "--continue" },
+                result);
+    }
+    return false;
+}
+
+bool git_abort_operation(const std::string& repo_path, RepoOperation operation,
+    GitResult& result)
+{
+    switch (operation)
+    {
+        case RepoOperation::NONE:
+            result = {};
+            result.error_output = "Nothing to abort.";
+            return false;
+        case RepoOperation::MERGE:
+            return git_run(repo_path, { "merge", "--abort" }, result);
+        case RepoOperation::REBASE:
+            return git_run(repo_path, { "rebase", "--abort" }, result);
+        case RepoOperation::CHERRY_PICK:
+            return git_run(repo_path, { "cherry-pick", "--abort" }, result);
+        case RepoOperation::REVERT:
+            return git_run(repo_path, { "revert", "--abort" }, result);
+    }
+    return false;
+}
+
 bool git_pick_remote(const RepoSnapshot& snapshot, std::string& remote,
     std::string& upstream_branch)
 {
@@ -1457,6 +1547,7 @@ bool git_load_snapshot(const std::string& repo_path, RepoSnapshot& snapshot)
     {
         snapshot.remotes.clear();
     }
+    snapshot.operation = git_get_operation(repo_path);
 
     LOG_INFO("git_load_snapshot: branch='%s' upstream='%s' +%d -%d branches=%d files=%d "
         "commits=%d", snapshot.head.name.c_str(), snapshot.head.upstream.c_str(),

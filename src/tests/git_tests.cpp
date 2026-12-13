@@ -427,6 +427,24 @@ static void test_conflict(const std::string& root)
     check(git_get_status(repo, files), "status during a conflict succeeds");
     const FileStatus* conflicted = find_file(files, "a.txt");
     check(conflicted != nullptr && conflicted->is_conflicted, "conflicted file is marked");
+    check(git_get_operation(repo) == RepoOperation::MERGE, "the merge in progress is found");
+
+    // Resolve, mark resolved, continue: the merge commits
+    write_file(repo + "\\a.txt", "resolved\n");
+    check(git_mark_resolved(repo, { "a.txt" }, result), "mark resolved succeeds");
+    check(git_continue_operation(repo, RepoOperation::MERGE, result), "continue merge commits");
+    check(git_get_operation(repo) == RepoOperation::NONE, "no operation after continuing");
+
+    // A second conflict, aborted: back to where it started
+    run(repo, { "switch", "-q", "other" });
+    commit_file(repo, "other again\n", "other again");
+    run(repo, { "switch", "-q", "main" });
+    commit_file(repo, "main again\n", "main again");
+    git_run(repo, { "merge", "other" }, result);
+    check(git_abort_operation(repo, RepoOperation::MERGE, result) &&
+        git_get_operation(repo) == RepoOperation::NONE, "abort merge ends it");
+    git_get_status(repo, files);
+    check(files.empty(), "abort leaves a clean tree");
 }
 
 static void test_commit_paths(const std::string& root)

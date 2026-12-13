@@ -1489,9 +1489,11 @@ static int count_ticked(const AppState& state)
 // nothing else changing the repository.
 static bool can_commit(const AppState& state)
 {
+    // Not during a merge or rebase: committing resets the index, which would end it. The
+    // conflict banner's Continue finishes it instead.
     bool has_files = count_ticked(state) > 0 || state.is_amend;
     return !state.active_repo.empty() && has_files && state.commit_summary[0] != '\0' &&
-        !state.is_mutation_running;
+        !state.is_mutation_running && state.repo.operation == RepoOperation::NONE;
 }
 
 // x positions of the badge and the path, after the checkbox
@@ -1554,6 +1556,11 @@ static void render_file_context_menu(AppState& state, const FileStatus& file)
     if (ImGui::MenuItem("Open in editor", nullptr, false, file.worktree_status != 'D'))
     {
         request_text(state, RequestKind::OPEN_IN_EDITOR, file.path);
+    }
+    if (file.is_conflicted &&
+        ImGui::MenuItem("Mark as resolved", nullptr, false, !state.is_mutation_running))
+    {
+        request_text(state, RequestKind::MARK_RESOLVED, file.path);
     }
     ImGui::Separator();
     if (ImGui::MenuItem("Discard changes...", nullptr, false, !state.is_mutation_running))
@@ -1715,20 +1722,80 @@ static void handle_file_list_keys(AppState& state)
 }
 
 // Conflicts block normal work until resolved, so say so above the list.
-static void render_conflict_banner(const AppState& state)
+static const char* operation_name(RepoOperation operation)
 {
+    switch (operation)
+    {
+        case RepoOperation::NONE:
+            return "";
+        case RepoOperation::MERGE:
+            return "merge";
+        case RepoOperation::REBASE:
+            return "rebase";
+        case RepoOperation::CHERRY_PICK:
+            return "cherry-pick";
+        case RepoOperation::REVERT:
+            return "revert";
+    }
+    return "";
+}
+
+// Above the file list while a merge, rebase, cherry-pick or revert is in progress, or files
+// are conflicted: what's going on, Continue once nothing is conflicted, and Abort.
+static void render_conflict_banner(AppState& state)
+{
+    RepoOperation operation = state.repo.operation;
+    int conflicted = 0;
     for (const FileStatus& file : state.repo.files)
     {
-        if (file.is_conflicted)
-        {
-            ImGui::PushStyleColor(ImGuiCol_Text, theme_colors().conflicted);
-            ImGui::TextWrapped("This repository has merge conflicts. Resolve them in an editor "
-                "or terminal, then commit.");
-            ImGui::PopStyleColor();
-            ImGui::Separator();
-            return;
-        }
+        conflicted += file.is_conflicted ? 1 : 0;
     }
+    if (operation == RepoOperation::NONE && conflicted == 0)
+    {
+        return;
+    }
+
+    char text[PICKER_LABEL_SIZE];
+    if (operation == RepoOperation::NONE)
+    {
+        snprintf(text, sizeof(text), "%d conflicted file%s. Fix each one in an editor, then "
+            "right-click it and choose Mark as resolved.", conflicted, conflicted == 1 ? "" : "s");
+    }
+    else if (conflicted > 0)
+    {
+        snprintf(text, sizeof(text), "A %s is in progress with %d conflicted file%s. Fix each "
+            "one, then right-click it and choose Mark as resolved.", operation_name(operation),
+            conflicted, conflicted == 1 ? "" : "s");
+    }
+    else
+    {
+        snprintf(text, sizeof(text), "A %s is in progress. Every conflict is resolved: "
+            "continue it to finish.", operation_name(operation));
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, theme_colors().conflicted);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+
+    if (operation != RepoOperation::NONE)
+    {
+        ImGui::BeginDisabled(state.is_mutation_running);
+        ImGui::BeginDisabled(conflicted > 0);
+        char label[COMMIT_LABEL_SIZE];
+        snprintf(label, sizeof(label), "Continue %s", operation_name(operation));
+        if (ImGui::Button(label))
+        {
+            request(state, RequestKind::CONTINUE_OPERATION);
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        snprintf(label, sizeof(label), "Abort %s", operation_name(operation));
+        if (ImGui::Button(label))
+        {
+            request(state, RequestKind::ABORT_OPERATION);
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::Separator();
 }
 
 // The newest stash made on the current branch, or nullptr.

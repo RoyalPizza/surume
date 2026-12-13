@@ -112,6 +112,17 @@ struct DiffView
     bool is_large_confirmed = false; // user chose to show a diff over the size limit
 };
 
+// A multi-step Git operation that stopped half way (usually on conflicts) and waits to be
+// continued or aborted.
+enum class RepoOperation
+{
+    NONE,
+    MERGE,
+    REBASE,
+    CHERRY_PICK,
+    REVERT,
+};
+
 // Everything Git reported for the active repository on the last refresh. Only applying a
 // job result writes this; it is replaced wholesale, never edited in place.
 struct RepoSnapshot
@@ -122,6 +133,7 @@ struct RepoSnapshot
     std::vector<CommitInfo> commits;
     std::vector<StashInfo> stashes;
     std::vector<std::string> remotes;
+    RepoOperation operation = RepoOperation::NONE;
 };
 
 // What the GUI asks for. main.cpp turns requests into jobs, dialogs or shell actions after
@@ -157,6 +169,9 @@ enum class RequestKind
     CANCEL_SYNC,      // stop the running fetch, pull, push or publish
     REMOVE_RECENT_REPO, // text: repository path to drop from the recent list
     OPEN_IN_EDITOR,   // text: file path in the repository; empty opens the repository folder
+    MARK_RESOLVED,    // text: conflicted file path
+    CONTINUE_OPERATION, // continue the merge, rebase, cherry-pick or revert in progress
+    ABORT_OPERATION,  // abort it
 };
 
 struct Request

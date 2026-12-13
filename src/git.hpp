@@ -164,6 +164,23 @@ void git_parse_diff_lines(const std::string& diff, std::vector<DiffLine>& lines,
 bool git_build_partial_patch(const std::string& diff, const std::vector<DiffLine>& lines,
     const std::vector<char>& is_excluded, std::string& patch);
 
+// Find a merge, rebase, cherry-pick or revert that is in progress. Returns NONE when there is
+// none or the repository's Git directory can't be found.
+RepoOperation git_get_operation(const std::string& repo_path);
+
+// Stage conflicted files as resolved (git add). Returns false on failure.
+bool git_mark_resolved(const std::string& repo_path, const std::vector<std::string>& paths,
+    GitResult& result);
+
+// Continue the operation in progress with its prepared message (no editor). Returns false
+// on failure, e.g. while conflicts remain.
+bool git_continue_operation(const std::string& repo_path, RepoOperation operation,
+    GitResult& result);
+
+// Abort the operation in progress, back to where it started. Returns false on failure.
+bool git_abort_operation(const std::string& repo_path, RepoOperation operation,
+    GitResult& result);
+
 // Read branch, branches, status and log into snapshot. Returns false if the status query
 // fails (the repository is unusable); lists are left empty for any other query that fails.
 bool git_load_snapshot(const std::string& repo_path, RepoSnapshot& snapshot);

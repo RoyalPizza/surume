@@ -1368,6 +1368,12 @@ static const char* failure_prefix(JobKind kind)
             return "Push failed: ";
         case JobKind::PUBLISH:
             return "Could not publish the branch: ";
+        case JobKind::MARK_RESOLVED:
+            return "Could not mark the file resolved: ";
+        case JobKind::CONTINUE_OPERATION:
+            return "Could not continue: ";
+        case JobKind::ABORT_OPERATION:
+            return "Could not abort: ";
         case JobKind::FIND_GIT:
         case JobKind::OPEN_REPO:
         case JobKind::REFRESH:
@@ -1431,6 +1437,9 @@ static void apply_result(AppState& state, const JobResult& result)
         case JobKind::PULL:
         case JobKind::PUSH:
         case JobKind::PUBLISH:
+        case JobKind::MARK_RESOLVED:
+        case JobKind::CONTINUE_OPERATION:
+        case JobKind::ABORT_OPERATION:
             break;
     }
 
@@ -1521,7 +1530,7 @@ static void apply_result(AppState& state, const JobResult& result)
     {
         state.status_message.clear();
         state.status_details.clear();
-        if (result.kind == JobKind::COMMIT)
+        if (result.kind == JobKind::COMMIT || result.kind == JobKind::CONTINUE_OPERATION)
         {
             clear_commit_text(state);
             state.is_amend = false;
@@ -1798,6 +1807,22 @@ static void handle_request(AppState& state, const Request& request, Window& wind
         case RequestKind::OPEN_IN_EDITOR:
             open_in_editor(state, request.text.empty() ? state.active_repo :
                 state.active_repo + "\\" + request.text);
+            break;
+
+        case RequestKind::MARK_RESOLVED:
+        {
+            Job job = make_job(state, JobKind::MARK_RESOLVED);
+            job.paths.push_back(request.text);
+            jobs_push(job);
+            break;
+        }
+
+        case RequestKind::CONTINUE_OPERATION:
+            queue_repo_job(state, request, JobKind::CONTINUE_OPERATION);
+            break;
+
+        case RequestKind::ABORT_OPERATION:
+            queue_repo_job(state, request, JobKind::ABORT_OPERATION);
             break;
 
         case RequestKind::REMOVE_RECENT_REPO:
