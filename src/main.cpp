@@ -1018,6 +1018,32 @@ static bool pick_folder(HWND parent, const wchar_t* title, const std::string& st
     return is_picked;
 }
 
+// Open path (a file, or the repository folder) in the external editor, or a file in its
+// default app when no editor is set. Reports a failure in the status line.
+static void open_in_editor(AppState& state, const std::string& path)
+{
+    LOG_INFO("open_in_editor '%s'", path.c_str());
+    const std::string& editor = state.settings.editor_path;
+    HINSTANCE result;
+    if (editor.empty())
+    {
+        result = ShellExecuteW(nullptr, L"open", to_wide(path).data(), nullptr,
+            to_wide(state.active_repo).data(), SW_SHOWNORMAL);
+    }
+    else
+    {
+        std::string arguments = "\"" + path + "\"";
+        result = ShellExecuteW(nullptr, L"open", to_wide(editor).data(),
+            to_wide(arguments).data(), to_wide(state.active_repo).data(), SW_SHOWNORMAL);
+    }
+    if ((INT_PTR)result <= SHELL_EXECUTE_SUCCESS_MIN)
+    {
+        state.status_message = editor.empty() ? "Windows has no app to open " + path :
+            "Could not start the editor: " + editor;
+        state.status_details.clear();
+    }
+}
+
 static void open_in_explorer(const std::string& path)
 {
     LOG_INFO("open_in_explorer '%s'", path.c_str());
@@ -1767,6 +1793,11 @@ static void handle_request(AppState& state, const Request& request, Window& wind
 
         case RequestKind::CANCEL_SYNC:
             jobs_cancel_network();
+            break;
+
+        case RequestKind::OPEN_IN_EDITOR:
+            open_in_editor(state, request.text.empty() ? state.active_repo :
+                state.active_repo + "\\" + request.text);
             break;
 
         case RequestKind::REMOVE_RECENT_REPO:

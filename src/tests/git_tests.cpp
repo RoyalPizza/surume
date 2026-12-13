@@ -683,6 +683,8 @@ static void test_persistence(const std::string& root)
     saved.settings.is_auto_fetch_enabled = true;
     saved.settings.auto_fetch_interval_minutes = 7;
     saved.settings.theme = "washi";
+    saved.settings.editor_path = "C:\\Program Files\\Editor\\ed.exe";
+    saved.settings.is_discard_confirmed = false;
     check(persistence_save(saved, directory), "settings save to a non-ASCII folder");
 
     AppState loaded;
@@ -709,6 +711,9 @@ static void test_persistence(const std::string& root)
     check(loaded.settings.is_auto_fetch_enabled &&
         loaded.settings.auto_fetch_interval_minutes == 7, "auto-fetch settings round-trip");
     check(loaded.settings.theme == "washi", "theme round-trips");
+    check(loaded.settings.editor_path == "C:\\Program Files\\Editor\\ed.exe" &&
+        !loaded.settings.is_discard_confirmed && loaded.settings.is_stash_drop_confirmed,
+        "editor and confirmation settings round-trip");
 }
 
 int main()

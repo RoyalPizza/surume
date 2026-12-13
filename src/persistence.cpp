@@ -159,6 +159,24 @@ static void load_settings(AppState& state, const std::string& path)
         state.settings.auto_fetch_interval_minutes = (int)interval.u.int64;
     }
 
+    toml_datum_t editor = toml_get(toml.toptab, "editor_path");
+    if (editor.type == TOML_STRING)
+    {
+        state.settings.editor_path = editor.u.s;
+    }
+
+    toml_datum_t confirm_discard = toml_get(toml.toptab, "confirm_discard");
+    if (confirm_discard.type == TOML_BOOLEAN)
+    {
+        state.settings.is_discard_confirmed = confirm_discard.u.boolean;
+    }
+
+    toml_datum_t confirm_drop = toml_get(toml.toptab, "confirm_drop_stash");
+    if (confirm_drop.type == TOML_BOOLEAN)
+    {
+        state.settings.is_stash_drop_confirmed = confirm_drop.u.boolean;
+    }
+
     toml_datum_t theme = toml_get(toml.toptab, "theme");
     if (theme.type == TOML_STRING)
     {
@@ -209,6 +227,11 @@ static bool save_settings(const AppState& state, const std::string& path)
         settings.is_auto_fetch_enabled ? "true" : "false");
     fprintf(file, "auto_fetch_interval_min = %d\n", settings.auto_fetch_interval_minutes);
     fprintf(file, "theme                   = \"%s\"\n", escape_toml(settings.theme).c_str());
+    fprintf(file, "editor_path             = \"%s\"\n", escape_toml(settings.editor_path).c_str());
+    fprintf(file, "confirm_discard         = %s\n",
+        settings.is_discard_confirmed ? "true" : "false");
+    fprintf(file, "confirm_drop_stash      = %s\n",
+        settings.is_stash_drop_confirmed ? "true" : "false");
     fclose(file);
     return true;
 }

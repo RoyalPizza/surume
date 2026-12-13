@@ -90,6 +90,9 @@ static char new_branch_name[BRANCH_NAME_SIZE] = {};
 static int delete_branch_selection = -1;
 static char settings_git_path[SETTINGS_PATH_SIZE] = {};
 static char settings_open_directory[SETTINGS_PATH_SIZE] = {};
+static char settings_editor_path[SETTINGS_PATH_SIZE] = {};
+static bool settings_is_discard_confirmed = true;
+static bool settings_is_stash_drop_confirmed = true;
 static bool settings_is_auto_fetch_enabled = false;
 static int settings_auto_fetch_minutes = 15;
 static int settings_theme = 0; // a Theme
@@ -284,9 +287,15 @@ static void push_or_publish(AppState& state, const SyncPlan& plan)
     }
 }
 
-// Ask for confirmation before discarding path, or every change when path is empty.
-static void request_discard(const std::string& path)
+// Discard path, or every change when path is empty: after a confirmation unless Settings
+// turned it off.
+static void request_discard(AppState& state, const std::string& path)
 {
+    if (!state.settings.is_discard_confirmed)
+    {
+        request_text(state, RequestKind::DISCARD, path);
+        return;
+    }
     pending_discard_path = path;
     is_discard_modal_requested = true;
 }
@@ -325,6 +334,10 @@ static void load_settings_fields(const AppSettings& settings)
     strncpy_s(settings_git_path, settings.git_path.c_str(), sizeof(settings_git_path) - 1);
     strncpy_s(settings_open_directory, settings.default_open_directory.c_str(),
         sizeof(settings_open_directory) - 1);
+    strncpy_s(settings_editor_path, settings.editor_path.c_str(),
+        sizeof(settings_editor_path) - 1);
+    settings_is_discard_confirmed = settings.is_discard_confirmed;
+    settings_is_stash_drop_confirmed = settings.is_stash_drop_confirmed;
     settings_is_auto_fetch_enabled = settings.is_auto_fetch_enabled;
     settings_auto_fetch_minutes = settings.auto_fetch_interval_minutes;
     Theme theme = DEFAULT_THEME;
@@ -361,6 +374,12 @@ static void render_settings_modal(AppState& state)
     ImGui::InputTextWithHint("##opendir", "Leave empty for last used",
         settings_open_directory, sizeof(settings_open_directory));
 
+    ImGui::Text("External editor");
+    ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::SetNextItemWidth(input_width);
+    ImGui::InputTextWithHint("##editor", "Path to the editor's exe; empty: default app",
+        settings_editor_path, sizeof(settings_editor_path));
+
     ImGui::Text("Theme");
     ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
     ImGui::SetNextItemWidth(scaled(THEME_COMBO_WIDTH));
@@ -389,6 +408,13 @@ static void render_settings_modal(AppState& state)
         ImGui::Text("min");
     }
 
+    ImGui::Separator();
+    ImGui::Text("Confirm before");
+    ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::Checkbox("discarding changes", &settings_is_discard_confirmed);
+    ImGui::SetCursorPosX(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::Checkbox("discarding a stash", &settings_is_stash_drop_confirmed);
+
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -396,6 +422,9 @@ static void render_settings_modal(AppState& state)
     if (ImGui::Button("Save", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
     {
         LOG_INFO("Settings: saved");
+        state.settings.editor_path = settings_editor_path;
+        state.settings.is_discard_confirmed = settings_is_discard_confirmed;
+        state.settings.is_stash_drop_confirmed = settings_is_stash_drop_confirmed;
         state.settings.git_path = settings_git_path;
         state.settings.default_open_directory = settings_open_directory;
         state.settings.is_auto_fetch_enabled = settings_is_auto_fetch_enabled;
@@ -804,13 +833,22 @@ static void render_repository_menu(AppState& state)
     {
         request(state, RequestKind::OPEN_IN_TERMINAL);
     }
+    bool has_editor = !state.settings.editor_path.empty();
+    if (ImGui::MenuItem("Open in Editor", "Ctrl+Shift+A", false, has_repo && has_editor))
+    {
+        request_text(state, RequestKind::OPEN_IN_EDITOR, "");
+    }
+    if (!has_editor && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        ImGui::SetTooltip("Set an external editor in Settings");
+    }
     ImGui::Separator();
     render_sync_menu_items(state);
     ImGui::Separator();
     bool can_discard = has_repo && !state.repo.files.empty() && !state.is_mutation_running;
     if (ImGui::MenuItem("Discard all changes...", nullptr, false, can_discard))
     {
-        request_discard("");
+        request_discard(state, "");
     }
     ImGui::EndMenu();
 }
@@ -1513,9 +1551,14 @@ static void render_file_context_menu(AppState& state, const FileStatus& file)
         return;
     }
 
+    if (ImGui::MenuItem("Open in editor", nullptr, false, file.worktree_status != 'D'))
+    {
+        request_text(state, RequestKind::OPEN_IN_EDITOR, file.path);
+    }
+    ImGui::Separator();
     if (ImGui::MenuItem("Discard changes...", nullptr, false, !state.is_mutation_running))
     {
-        request_discard(file.path);
+        request_discard(state, file.path);
     }
     ImGui::Separator();
     if (ImGui::MenuItem("Copy path"))
@@ -2492,9 +2535,17 @@ static void render_stash_pane(AppState& state)
         request_text(state, RequestKind::STASH_POP, state.selected_stash_ref);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Discard...", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
+    const char* discard_label = state.settings.is_stash_drop_confirmed ? "Discard..." : "Discard";
+    if (ImGui::Button(discard_label, ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
     {
-        is_drop_stash_modal_requested = true;
+        if (state.settings.is_stash_drop_confirmed)
+        {
+            is_drop_stash_modal_requested = true;
+        }
+        else
+        {
+            request_text(state, RequestKind::STASH_DROP, state.selected_stash_ref);
+        }
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -2657,6 +2708,11 @@ static void handle_shortcuts(AppState& state)
         can_commit(state))
     {
         commit(state);
+    }
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_A) &&
+        !state.active_repo.empty() && !state.settings.editor_path.empty())
+    {
+        request_text(state, RequestKind::OPEN_IN_EDITOR, "");
     }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O) && can_open_repos(state))
     {

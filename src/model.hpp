@@ -98,6 +98,9 @@ struct AppSettings
     bool is_auto_fetch_enabled = false;
     int auto_fetch_interval_minutes = 15;
     std::string theme = "matsuri"; // a key from theme.cpp; unknown keys fall back to Matsuri
+    std::string editor_path;       // empty: open files with their default app
+    bool is_discard_confirmed = true;
+    bool is_stash_drop_confirmed = true;
 };
 
 // A loaded diff, split into lines for drawing.
@@ -153,6 +156,7 @@ enum class RequestKind
     PUBLISH,          // text: remote, text2: branch
     CANCEL_SYNC,      // stop the running fetch, pull, push or publish
     REMOVE_RECENT_REPO, // text: repository path to drop from the recent list
+    OPEN_IN_EDITOR,   // text: file path in the repository; empty opens the repository folder
 };
 
 struct Request
