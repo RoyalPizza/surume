@@ -8,7 +8,7 @@
 // Git work that runs on the worker thread. Mutating kinds end with a fresh snapshot.
 enum class JobKind
 {
-    FIND_GIT,        // check that git runs
+    FIND_GIT,        // text: git executable (empty: PATH); set it and check that it runs
     OPEN_REPO,       // text: path to validate and load; text2: message if it isn't a repo
     REFRESH,
     LOAD_DIFF,       // file: the file to diff
@@ -25,6 +25,10 @@ enum class JobKind
     STASH_POP,       // text: stash ref
     STASH_DROP,      // text: stash ref
     LOAD_STASH_DIFF, // text: stash ref
+    FETCH,           // text: remote; flag: automatic (failures aren't shown)
+    PULL,            // text: remote, for the label
+    PUSH,            // text: remote, text2: upstream branch without the remote
+    PUBLISH,         // text: remote, text2: branch
 };
 
 struct Job
@@ -56,6 +60,8 @@ struct JobResult
     std::string message;     // for LOAD_LAST_COMMIT
     bool is_pushed = false;  // for LOAD_LAST_COMMIT
     std::string git_executable; // for FIND_GIT
+    bool is_cancelled = false;  // a network job stopped by jobs_cancel_network
+    bool is_automatic = false;  // an automatic fetch
 };
 
 // Start the worker thread. Returns false if the thread or its event couldn't be created.
@@ -74,6 +80,11 @@ bool jobs_pop_result(JobResult& result);
 // HANDLE, typed void* to keep <windows.h> out of this header.
 void* jobs_wake_event();
 
-// Report whether jobs are queued or running, whether any of them changes the repository, and
-// a label for the running one. Returns false when the worker is idle.
-bool jobs_get_status(bool& is_mutation_pending, std::string& running_label);
+// Stop the running network job (fetch, pull, push, publish), if any. Its result reports the
+// cancel; other jobs ignore it.
+void jobs_cancel_network();
+
+// Report whether jobs are queued or running, whether any of them changes the repository,
+// whether the running one is a network job, and a label for it. Returns false when idle.
+bool jobs_get_status(bool& is_mutation_pending, bool& is_network_running,
+    std::string& running_label);

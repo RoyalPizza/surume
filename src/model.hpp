@@ -118,6 +118,7 @@ struct RepoSnapshot
     std::vector<FileStatus> files;
     std::vector<CommitInfo> commits;
     std::vector<StashInfo> stashes;
+    std::vector<std::string> remotes;
 };
 
 // What the GUI asks for. main.cpp turns requests into jobs, dialogs or shell actions after
@@ -146,6 +147,11 @@ enum class RequestKind
     LOAD_STASH_DIFF,  // uses selected_stash_ref
     SAVE_SETTINGS,
     EXIT,
+    FETCH,            // text: remote
+    PULL,             // text: remote
+    PUSH,             // text: remote, text2: upstream branch without the remote
+    PUBLISH,          // text: remote, text2: branch
+    CANCEL_SYNC,      // stop the running fetch, pull, push or publish
 };
 
 struct Request
@@ -216,6 +222,7 @@ struct AppState
     // Background work (refreshed from the jobs module every frame)
     bool is_busy = false;            // a job is queued or running
     bool is_mutation_running = false; // a job that changes the repository is queued or running
+    bool is_network_running = false;  // a fetch, pull, push or publish is running (cancellable)
     std::string busy_label;          // what the running job is doing, for the GUI
 
     // Settings (persisted)

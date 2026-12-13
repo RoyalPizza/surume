@@ -11,7 +11,8 @@
 #include <string>
 #include <vector>
 
-constexpr DWORD RUN_TIMEOUT_MILLISECONDS = 15000;
+constexpr DWORD RUN_TIMEOUT_MILLISECONDS = 15000; // local commands only
+constexpr const char* DEFAULT_GIT_PROGRAM = "git";
 constexpr int EXIT_TEXT_SIZE = 64;
 constexpr DWORD POLL_INTERVAL_MILLISECONDS = 10;
 constexpr DWORD PIPE_READ_SIZE = 4096;
@@ -27,6 +28,9 @@ constexpr int UNMERGED_FIELDS = 10; // "u XY sub m1 m2 m3 mW h1 h2 h3 path"
 constexpr DWORD RESOLVED_PATH_SIZE = 32768; // longest Windows path
 constexpr int DIFF_TAB_COLUMNS = 4;
 constexpr const char* EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+// The git executable; set on the thread that runs commands (see git_set_executable)
+static std::string git_program = DEFAULT_GIT_PROGRAM;
 
 // Convert UTF-8 to a null-terminated UTF-16 buffer for Win32 W functions.
 static std::vector<wchar_t> to_wide(const std::string& text)
@@ -194,13 +198,23 @@ static std::vector<std::string> split(const std::string& text, char separator)
 
 // -------------------------------------------------------------------------
 
-bool git_run(const std::string& repo_path, const std::vector<std::string>& args,
-    GitResult& result)
+void git_set_executable(const std::string& path)
+{
+    git_program = path.empty() ? DEFAULT_GIT_PROGRAM : path;
+    LOG_INFO("git_set_executable: '%s'", git_program.c_str());
+}
+
+// Start git and collect its output. timeout is INFINITE for network commands; a non-null
+// cancel stops the process tree (through a job object) when it becomes non-zero.
+static bool run_git(const std::string& repo_path, const std::vector<std::string>& args,
+    GitResult& result, DWORD timeout, const volatile long* cancel)
 {
     result = {};
 
     // quotepath=false keeps non-ASCII paths as UTF-8 instead of octal escapes
-    std::string command_line = "git -c core.quotepath=false";
+    std::string command_line;
+    append_quoted_argument(command_line, git_program);
+    command_line += " -c core.quotepath=false";
     for (const std::string& arg : args)
     {
         command_line += ' ';
@@ -240,9 +254,26 @@ bool git_run(const std::string& repo_path, const std::vector<std::string>& args,
     std::vector<wchar_t> wide_directory = to_wide(repo_path);
     const wchar_t* directory = repo_path.empty() ? nullptr : wide_directory.data();
 
+    // A cancellable command runs in a job object, so cancelling also ends the helpers git
+    // starts (remote helpers, credential managers). Started suspended to join it first.
+    HANDLE job = nullptr;
+    DWORD creation_flags = CREATE_NO_WINDOW;
+    if (cancel != nullptr)
+    {
+        job = CreateJobObjectW(nullptr, nullptr);
+        if (job != nullptr)
+        {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits,
+                sizeof(limits));
+            creation_flags |= CREATE_SUSPENDED;
+        }
+    }
+
     PROCESS_INFORMATION process_info = {};
     bool is_created = CreateProcessW(nullptr, wide_command_line.data(), nullptr, nullptr, TRUE,
-        CREATE_NO_WINDOW, nullptr, directory, &startup_info, &process_info) != 0;
+        creation_flags, nullptr, directory, &startup_info, &process_info) != 0;
 
     CloseHandle(out_write);
     CloseHandle(error_write);
@@ -252,11 +283,25 @@ bool git_run(const std::string& repo_path, const std::vector<std::string>& args,
         LOG_ERROR("git_run: CreateProcess failed: %u (is git in PATH?)", (unsigned)GetLastError());
         CloseHandle(out_read);
         CloseHandle(error_read);
+        if (job != nullptr)
+        {
+            CloseHandle(job);
+        }
         result.error_output = "CreateProcess failed";
         return false;
     }
+    if (job != nullptr)
+    {
+        if (!AssignProcessToJobObject(job, process_info.hProcess))
+        {
+            LOG_WARN("git_run: AssignProcessToJobObject failed: %u", (unsigned)GetLastError());
+            CloseHandle(job);
+            job = nullptr;
+        }
+        ResumeThread(process_info.hThread);
+    }
 
-    DWORD start_tick = GetTickCount();
+    ULONGLONG start_tick = GetTickCount64();
     while (true)
     {
         drain_pipe(out_read, result.output);
@@ -266,7 +311,22 @@ bool git_run(const std::string& repo_path, const std::vector<std::string>& args,
         {
             break;
         }
-        if (GetTickCount() - start_tick > RUN_TIMEOUT_MILLISECONDS)
+        if (cancel != nullptr && *cancel != 0)
+        {
+            LOG_INFO("git_run cancelled: cmd='%s'", command_line.c_str());
+            if (job != nullptr)
+            {
+                TerminateJobObject(job, 1);
+            }
+            else
+            {
+                TerminateProcess(process_info.hProcess, 1);
+            }
+            WaitForSingleObject(process_info.hProcess, INFINITE);
+            result.is_cancelled = true;
+            break;
+        }
+        if (timeout != INFINITE && GetTickCount64() - start_tick > timeout)
         {
             LOG_WARN("git_run timed out: cmd='%s'", command_line.c_str());
             TerminateProcess(process_info.hProcess, 1);
@@ -284,10 +344,26 @@ bool git_run(const std::string& repo_path, const std::vector<std::string>& args,
     CloseHandle(process_info.hThread);
     CloseHandle(out_read);
     CloseHandle(error_read);
+    if (job != nullptr)
+    {
+        CloseHandle(job);
+    }
 
     LOG_DEBUG("git_run exit=%d out='%s' err='%s'", result.exit_code,
         trim_end(result.output).c_str(), trim_end(result.error_output).c_str());
-    return result.exit_code == 0;
+    return result.exit_code == 0 && !result.is_cancelled;
+}
+
+bool git_run(const std::string& repo_path, const std::vector<std::string>& args,
+    GitResult& result)
+{
+    return run_git(repo_path, args, result, RUN_TIMEOUT_MILLISECONDS, nullptr);
+}
+
+bool git_run_network(const std::string& repo_path, const std::vector<std::string>& args,
+    GitResult& result, const volatile long* cancel)
+{
+    return run_git(repo_path, args, result, INFINITE, cancel);
 }
 
 bool git_find_executable(std::string& executable)
@@ -302,6 +378,109 @@ bool git_find_executable(std::string& executable)
     LOG_INFO("git_find_executable: %s", trim_end(result.output).c_str());
     executable = "git";
     return true;
+}
+
+bool git_get_remotes(const std::string& repo_path, std::vector<std::string>& remotes)
+{
+    remotes.clear();
+    GitResult result;
+    if (!git_run(repo_path, { "remote" }, result))
+    {
+        return false;
+    }
+
+    size_t start = 0;
+    while (start < result.output.size())
+    {
+        size_t end = result.output.find('\n', start);
+        if (end == std::string::npos)
+        {
+            end = result.output.size();
+        }
+        std::string name = trim_end(result.output.substr(start, end - start));
+        if (!name.empty())
+        {
+            remotes.push_back(name);
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
+bool git_fetch(const std::string& repo_path, const std::string& remote, GitResult& result,
+    const volatile long* cancel)
+{
+    return git_run_network(repo_path, { "fetch", remote }, result, cancel);
+}
+
+bool git_pull(const std::string& repo_path, GitResult& result, const volatile long* cancel)
+{
+    // Without pull.rebase set, newer git refuses to pull a diverged branch: merge, like
+    // GitHub Desktop
+    GitResult config;
+    bool has_rebase_setting = git_run(repo_path, { "config", "--get", "pull.rebase" }, config);
+    std::vector<std::string> args = { "pull" };
+    if (!has_rebase_setting)
+    {
+        args.push_back("--no-rebase");
+    }
+    return git_run_network(repo_path, args, result, cancel);
+}
+
+bool git_push(const std::string& repo_path, const std::string& remote,
+    const std::string& upstream_branch, GitResult& result, const volatile long* cancel)
+{
+    // An explicit refspec pushes to the upstream even when its name differs from the branch
+    return git_run_network(repo_path, { "push", remote, "HEAD:refs/heads/" + upstream_branch },
+        result, cancel);
+}
+
+bool git_publish(const std::string& repo_path, const std::string& remote,
+    const std::string& branch, GitResult& result, const volatile long* cancel)
+{
+    return git_run_network(repo_path, { "push", "-u", remote, branch }, result, cancel);
+}
+
+bool git_pick_remote(const RepoSnapshot& snapshot, std::string& remote,
+    std::string& upstream_branch)
+{
+    remote.clear();
+    upstream_branch.clear();
+    const std::string& upstream = snapshot.head.upstream;
+    if (!upstream.empty())
+    {
+        // Remote names may contain '/': take the longest one the upstream starts with
+        for (const std::string& name : snapshot.remotes)
+        {
+            bool is_prefix = upstream.size() > name.size() + 1 &&
+                upstream.compare(0, name.size(), name) == 0 && upstream[name.size()] == '/';
+            if (is_prefix && name.size() > remote.size())
+            {
+                remote = name;
+            }
+        }
+        if (remote.empty())
+        {
+            return false;
+        }
+        upstream_branch = upstream.substr(remote.size() + 1);
+        return true;
+    }
+
+    for (const std::string& name : snapshot.remotes)
+    {
+        if (name == "origin")
+        {
+            remote = name;
+            return true;
+        }
+    }
+    if (snapshot.remotes.size() == 1)
+    {
+        remote = snapshot.remotes[0];
+        return true;
+    }
+    return false;
 }
 
 bool git_get_repo_root(const std::string& path, std::string& root)
@@ -1109,6 +1288,10 @@ bool git_load_snapshot(const std::string& repo_path, RepoSnapshot& snapshot)
     if (!git_get_stashes(repo_path, snapshot.stashes))
     {
         snapshot.stashes.clear();
+    }
+    if (!git_get_remotes(repo_path, snapshot.remotes))
+    {
+        snapshot.remotes.clear();
     }
 
     LOG_INFO("git_load_snapshot: branch='%s' upstream='%s' +%d -%d branches=%d files=%d "

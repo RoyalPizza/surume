@@ -48,6 +48,7 @@ constexpr int ACTIVE_FRAMES = 3;                  // frames drawn after an event
 constexpr DWORD CURSOR_BLINK_MILLISECONDS = 400; // redraw rate while a text field is focused
 constexpr DWORD HOVER_POLL_MILLISECONDS = 100;   // redraw rate while hovering, for tooltips
 constexpr float BASE_DPI = 96.0f;
+constexpr ULONGLONG MILLISECONDS_PER_MINUTE = 60 * 1000;
 constexpr float UI_FONT_SIZE = 17.0f; // also used for the monospace diff font
 constexpr const wchar_t* UI_FONT_FILE = L"segoeui.ttf";
 constexpr const wchar_t* MONO_FONT_FILE = L"consola.ttf";
@@ -112,6 +113,14 @@ struct FontFile
 
 // Single window; window_proc needs to reach it
 static Window main_window;
+
+// The Git path the worker was last told to use, to spot a change in Settings
+static std::string applied_git_path;
+
+// When the next automatic fetch is due (GetTickCount64), and for which repository generation;
+// 0 when auto-fetch is off or no repository is open
+static ULONGLONG next_auto_fetch_tick = 0;
+static int auto_fetch_generation = -1;
 
 // Indexed by ThemeFont: the UI font each theme uses
 static ImFont* theme_fonts[THEME_FONT_COUNT] = {};
@@ -948,8 +957,10 @@ static void window_shutdown(Window& window)
 // Shell
 // -------------------------------------------------------------------------
 
-// Show the folder picker. Returns false if cancelled or failed; folder is UTF-8.
-static bool pick_folder(HWND parent, const wchar_t* title, std::string& folder)
+// Show the folder picker, starting in start_folder when it exists (empty: the dialog's own
+// choice, usually the last folder used). Returns false if cancelled or failed; UTF-8 paths.
+static bool pick_folder(HWND parent, const wchar_t* title, const std::string& start_folder,
+    std::string& folder)
 {
     IFileDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
@@ -966,6 +977,20 @@ static bool pick_folder(HWND parent, const wchar_t* title, std::string& folder)
         dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
     }
     dialog->SetTitle(title);
+    if (!start_folder.empty())
+    {
+        IShellItem* start = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(to_wide(start_folder).data(), nullptr,
+            IID_PPV_ARGS(&start))))
+        {
+            dialog->SetFolder(start);
+            start->Release();
+        }
+        else
+        {
+            LOG_WARN("default open folder not found: '%s'", start_folder.c_str());
+        }
+    }
 
     bool is_picked = false;
     hr = dialog->Show(parent);
@@ -1081,7 +1106,10 @@ static void push_request(AppState& state, RequestKind kind)
 // Settings are already loaded: the window needed the theme before it opened.
 static void app_init(AppState& state)
 {
-    jobs_push(make_job(state, JobKind::FIND_GIT));
+    Job find_git = make_job(state, JobKind::FIND_GIT);
+    find_git.text = state.settings.git_path;
+    jobs_push(find_git);
+    applied_git_path = state.settings.git_path;
 
     // Restore the last active repository once the worker has checked for Git
     if (!state.restore_repo.empty())
@@ -1262,6 +1290,14 @@ static const char* failure_prefix(JobKind kind)
             return "Could not discard the stash: ";
         case JobKind::LOAD_STASH_DIFF:
             return "";
+        case JobKind::FETCH:
+            return "Fetch failed: ";
+        case JobKind::PULL:
+            return "Pull failed: ";
+        case JobKind::PUSH:
+            return "Push failed: ";
+        case JobKind::PUBLISH:
+            return "Could not publish the branch: ";
         case JobKind::FIND_GIT:
         case JobKind::OPEN_REPO:
         case JobKind::REFRESH:
@@ -1319,6 +1355,10 @@ static void apply_result(AppState& state, const JobResult& result)
         case JobKind::STASH_POP:
         case JobKind::STASH_DROP:
         case JobKind::LOAD_STASH_DIFF:
+        case JobKind::FETCH:
+        case JobKind::PULL:
+        case JobKind::PUSH:
+        case JobKind::PUBLISH:
             break;
     }
 
@@ -1385,6 +1425,18 @@ static void apply_result(AppState& state, const JobResult& result)
         return;
     }
 
+    if (result.is_cancelled)
+    {
+        state.status_message.clear();
+        return;
+    }
+    if (result.is_automatic && !result.is_success)
+    {
+        // A background fetch that fails (offline, no credentials) isn't worth interrupting for
+        LOG_WARN("automatic fetch failed: %s", result.error.c_str());
+        return;
+    }
+
     if (result.is_success)
     {
         state.status_message.clear();
@@ -1409,7 +1461,8 @@ static void apply_results(AppState& state)
         apply_result(state, result);
     }
 
-    state.is_busy = jobs_get_status(state.is_mutation_running, state.busy_label);
+    state.is_busy = jobs_get_status(state.is_mutation_running, state.is_network_running,
+        state.busy_label);
 }
 
 static void queue_repo_job(const AppState& state, const Request& request, JobKind kind)
@@ -1509,7 +1562,8 @@ static void handle_request(AppState& state, const Request& request, Window& wind
         case RequestKind::OPEN_REPO_DIALOG:
         {
             std::string folder;
-            if (pick_folder(window.hwnd, L"Open Repository", folder))
+            if (pick_folder(window.hwnd, L"Open Repository",
+                state.settings.default_open_directory, folder))
             {
                 queue_open_repo(state, folder, "Not a valid Git repository root.");
             }
@@ -1604,10 +1658,38 @@ static void handle_request(AppState& state, const Request& request, Window& wind
                 window.theme = theme_from_settings(state.settings);
                 window.has_pending_theme_change = true;
             }
+            if (state.settings.git_path != applied_git_path)
+            {
+                applied_git_path = state.settings.git_path;
+                Job find_git = make_job(state, JobKind::FIND_GIT);
+                find_git.text = applied_git_path;
+                jobs_push(find_git);
+            }
+            next_auto_fetch_tick = 0; // the interval may have changed: start it again
             if (!persistence_save(state, app_data_dir))
             {
                 state.status_message = "Could not save settings to " + app_data_dir;
             }
+            break;
+
+        case RequestKind::FETCH:
+            queue_repo_job(state, request, JobKind::FETCH);
+            break;
+
+        case RequestKind::PULL:
+            queue_repo_job(state, request, JobKind::PULL);
+            break;
+
+        case RequestKind::PUSH:
+            queue_repo_job(state, request, JobKind::PUSH);
+            break;
+
+        case RequestKind::PUBLISH:
+            queue_repo_job(state, request, JobKind::PUBLISH);
+            break;
+
+        case RequestKind::CANCEL_SYNC:
+            jobs_cancel_network();
             break;
 
         case RequestKind::EXIT:
@@ -1616,22 +1698,68 @@ static void handle_request(AppState& state, const Request& request, Window& wind
     }
 }
 
+// Queue a background fetch when auto-fetch is on and the interval has passed. The first one
+// comes one interval after opening a repository or changing the setting.
+static void handle_auto_fetch(AppState& state)
+{
+    bool is_enabled = state.settings.is_auto_fetch_enabled && state.is_git_found &&
+        !state.active_repo.empty();
+    if (!is_enabled)
+    {
+        next_auto_fetch_tick = 0;
+        return;
+    }
+
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG interval = (ULONGLONG)state.settings.auto_fetch_interval_minutes *
+        MILLISECONDS_PER_MINUTE;
+    if (next_auto_fetch_tick == 0 || auto_fetch_generation != state.repo_generation)
+    {
+        next_auto_fetch_tick = now + interval;
+        auto_fetch_generation = state.repo_generation;
+        return;
+    }
+    if (now < next_auto_fetch_tick)
+    {
+        return;
+    }
+
+    next_auto_fetch_tick = now + interval;
+    std::string remote;
+    std::string upstream_branch;
+    if (state.is_mutation_running || !git_pick_remote(state.repo, remote, upstream_branch))
+    {
+        return; // try again next interval
+    }
+    LOG_INFO("auto-fetch from %s", remote.c_str());
+    Job job = make_job(state, JobKind::FETCH);
+    job.text = remote;
+    job.flag = true;
+    jobs_push(job);
+}
+
 // Block until there is input, a job result, or a reason to draw, so an idle window costs
-// nothing. active_frames counts down the frames still to draw after the last event.
+// nothing. active_frames counts down the frames still to draw after the last event. An
+// automatic fetch that is due wakes the loop too.
 static void wait_for_events(int& active_frames)
 {
     DWORD timeout = INFINITE;
+    if (next_auto_fetch_tick != 0)
+    {
+        ULONGLONG now = GetTickCount64();
+        timeout = now >= next_auto_fetch_tick ? 0 : (DWORD)(next_auto_fetch_tick - now);
+    }
     if (active_frames > 0)
     {
         timeout = 0;
     }
     else if (ImGui::GetIO().WantTextInput)
     {
-        timeout = CURSOR_BLINK_MILLISECONDS;
+        timeout = std::min(timeout, CURSOR_BLINK_MILLISECONDS);
     }
     else if (ImGui::IsAnyItemHovered())
     {
-        timeout = HOVER_POLL_MILLISECONDS;
+        timeout = std::min(timeout, HOVER_POLL_MILLISECONDS);
     }
 
     HANDLE wake = (HANDLE)jobs_wake_event();
@@ -1771,6 +1899,8 @@ static bool save_screenshot(const Window& window, const std::string& path)
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
     ImGui_ImplWin32_EnableDpiAwareness();
+    // Git and its helpers inherit this: never wait on a terminal prompt nobody can see
+    SetEnvironmentVariableW(L"GIT_TERMINAL_PROMPT", L"0");
     std::string app_data_dir = get_app_data_dir();
     log_init(app_data_dir);
     LOG_INFO("=== Surume starting === app data '%s'", app_data_dir.c_str());
@@ -1833,6 +1963,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
             push_request(state, RequestKind::REFRESH);
         }
         apply_results(state);
+        handle_auto_fetch(state);
 #ifdef SURUME_DEBUG
         if (!debug_options.select_path.empty() && !state.repo.files.empty())
         {

@@ -1,5 +1,6 @@
 #include "gui.hpp"
 
+#include "git.hpp" // git_pick_remote only; the GUI never runs git
 #include "log.hpp"
 #include "theme.hpp"
 #include "imgui.h"
@@ -90,6 +91,7 @@ static std::string pending_discard_path; // empty means every change
 static bool is_discard_modal_requested = false;
 static BranchInfo pending_checkout;         // branch to switch to after the stash prompt
 static bool is_switch_modal_requested = false;
+static bool is_publish_remote_popup_requested = false;
 static bool is_drop_stash_modal_requested = false;
 static NavMode shown_nav_mode = NavMode::CHANGES;
 static bool should_scroll_to_selection = false; // set by arrow keys; the row scrolls into view
@@ -121,6 +123,157 @@ static void request_text(AppState& state, RequestKind kind, const std::string& t
     request.kind = kind;
     request.text = text;
     state.requests.push_back(request);
+}
+
+// What the sync button (and the Fetch, Pull and Push menu items) would do now.
+enum class SyncAction
+{
+    NONE,          // disabled; reason says why
+    FETCH,
+    PULL,
+    PUSH,
+    PUBLISH,
+    CHOOSE_REMOTE, // publish, but several remotes and no origin: ask which one
+};
+
+struct SyncPlan
+{
+    SyncAction action = SyncAction::NONE;
+    std::string remote;
+    std::string upstream_branch; // without the remote
+    std::string label;
+    const char* reason = ""; // tooltip when disabled
+};
+
+static bool has_conflicts(const AppState& state)
+{
+    for (const FileStatus& file : state.repo.files)
+    {
+        if (file.is_conflicted)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Pull when behind (also when ahead too: the pull must come first), push when ahead, fetch
+// when even, publish a branch without an upstream.
+static SyncPlan plan_sync(const AppState& state)
+{
+    SyncPlan plan;
+    const BranchStatus& head = state.repo.head;
+    plan.label = "Fetch";
+    if (state.active_repo.empty())
+    {
+        plan.reason = "No repository open.";
+        return plan;
+    }
+    if (head.name.empty())
+    {
+        plan.reason = "HEAD is detached: switch to a branch to sync.";
+        return plan;
+    }
+    if (state.repo.remotes.empty())
+    {
+        plan.label = "No remote";
+        plan.reason = "This repository has no remote to sync with.";
+        return plan;
+    }
+
+    bool has_remote = git_pick_remote(state.repo, plan.remote, plan.upstream_branch);
+    if (head.upstream.empty())
+    {
+        plan.label = "Publish branch";
+        plan.action = has_remote ? SyncAction::PUBLISH : SyncAction::CHOOSE_REMOTE;
+        plan.upstream_branch = head.name;
+        return plan;
+    }
+    if (!has_remote)
+    {
+        plan.reason = "The upstream branch's remote no longer exists.";
+        return plan;
+    }
+
+    char label[PICKER_LABEL_SIZE];
+    if (head.behind > 0)
+    {
+        snprintf(label, sizeof(label), "Pull %s  %s%d", plan.remote.c_str(), ARROW_DOWN,
+            head.behind);
+        plan.label = label;
+        if (has_conflicts(state))
+        {
+            plan.reason = "Finish the merge (resolve the conflicts) before pulling.";
+            return plan;
+        }
+        plan.action = SyncAction::PULL;
+    }
+    else if (head.ahead > 0)
+    {
+        snprintf(label, sizeof(label), "Push %s  %s%d", plan.remote.c_str(), ARROW_UP,
+            head.ahead);
+        plan.label = label;
+        plan.action = SyncAction::PUSH;
+    }
+    else
+    {
+        plan.label = "Fetch " + plan.remote;
+        plan.action = SyncAction::FETCH;
+    }
+    return plan;
+}
+
+static void request_sync(AppState& state, RequestKind kind, const SyncPlan& plan)
+{
+    Request request;
+    request.kind = kind;
+    request.text = plan.remote;
+    request.text2 = plan.upstream_branch;
+    state.requests.push_back(request);
+}
+
+// Do what the plan says. CHOOSE_REMOTE opens the remote picker.
+static void run_sync(AppState& state, const SyncPlan& plan)
+{
+    if (state.is_mutation_running)
+    {
+        return;
+    }
+
+    switch (plan.action)
+    {
+        case SyncAction::NONE:
+            return;
+        case SyncAction::FETCH:
+            request_sync(state, RequestKind::FETCH, plan);
+            return;
+        case SyncAction::PULL:
+            request_sync(state, RequestKind::PULL, plan);
+            return;
+        case SyncAction::PUSH:
+            request_sync(state, RequestKind::PUSH, plan);
+            return;
+        case SyncAction::PUBLISH:
+            request_sync(state, RequestKind::PUBLISH, plan);
+            return;
+        case SyncAction::CHOOSE_REMOTE:
+            is_publish_remote_popup_requested = true;
+            return;
+    }
+}
+
+// Push to the upstream, or publish a branch that has none.
+static void push_or_publish(AppState& state, const SyncPlan& plan)
+{
+    if (plan.action == SyncAction::PUBLISH || plan.action == SyncAction::CHOOSE_REMOTE)
+    {
+        run_sync(state, plan);
+    }
+    else if (!state.repo.head.upstream.empty() && !plan.remote.empty() &&
+        !state.is_mutation_running)
+    {
+        request_sync(state, RequestKind::PUSH, plan);
+    }
 }
 
 // Ask for confirmation before discarding path, or every change when path is empty.
@@ -581,6 +734,33 @@ static void render_view_menu(AppState& state)
     ImGui::EndMenu();
 }
 
+// Fetch, Pull and Push, each enabled when it makes sense on its own (the sync button only
+// offers the one that fits). Shortcuts as in GitHub Desktop.
+static void render_sync_menu_items(AppState& state)
+{
+    SyncPlan plan = plan_sync(state);
+    bool is_idle = !state.is_mutation_running;
+    bool has_upstream = !state.repo.head.upstream.empty();
+    bool can_fetch = is_idle && !plan.remote.empty();
+    bool can_pull = is_idle && has_upstream && !plan.remote.empty() && !has_conflicts(state);
+    bool can_push = is_idle && (plan.action == SyncAction::PUBLISH ||
+        plan.action == SyncAction::CHOOSE_REMOTE || (has_upstream && !plan.remote.empty()));
+
+    if (ImGui::MenuItem("Fetch", "Ctrl+Shift+T", false, can_fetch))
+    {
+        request_sync(state, RequestKind::FETCH, plan);
+    }
+    if (ImGui::MenuItem("Pull", "Ctrl+Shift+P", false, can_pull))
+    {
+        request_sync(state, RequestKind::PULL, plan);
+    }
+    const char* push_label = has_upstream ? "Push" : "Publish branch";
+    if (ImGui::MenuItem(push_label, "Ctrl+P", false, can_push))
+    {
+        push_or_publish(state, plan);
+    }
+}
+
 static void render_repository_menu(AppState& state)
 {
     if (!ImGui::BeginMenu("Repository"))
@@ -597,6 +777,8 @@ static void render_repository_menu(AppState& state)
     {
         request(state, RequestKind::OPEN_IN_TERMINAL);
     }
+    ImGui::Separator();
+    render_sync_menu_items(state);
     ImGui::Separator();
     bool can_discard = has_repo && !state.repo.files.empty() && !state.is_mutation_running;
     if (ImGui::MenuItem("Discard all changes...", nullptr, false, can_discard))
@@ -960,15 +1142,45 @@ static void render_branch_picker(AppState& state)
     ImGui::EndDisabled();
 }
 
-static void render_sync_button(const AppState& state, float padding_y)
+// Pick the remote to publish to, when the branch has no upstream, there is no origin and
+// there are several remotes: never guess.
+static void render_publish_remote_popup(AppState& state)
 {
-    // Placeholder until sync is implemented
-    const char* label = "Fetch origin";
+    if (is_publish_remote_popup_requested)
+    {
+        ImGui::OpenPopup("PublishRemote");
+        is_publish_remote_popup_requested = false;
+    }
+    if (!ImGui::BeginPopup("PublishRemote"))
+    {
+        return;
+    }
+
+    ImGui::TextDisabled("Publish %s to:", state.repo.head.name.c_str());
+    ImGui::Separator();
+    for (const std::string& remote : state.repo.remotes)
+    {
+        if (ImGui::Selectable(remote.c_str()))
+        {
+            SyncPlan plan;
+            plan.remote = remote;
+            plan.upstream_branch = state.repo.head.name;
+            request_sync(state, RequestKind::PUBLISH, plan);
+        }
+    }
+    ImGui::EndPopup();
+}
+
+// One button that does what fits the branch (see plan_sync), and Cancel while a network
+// command runs. What the worker is doing shows to its left.
+static void render_sync_button(AppState& state, float padding_y)
+{
+    SyncPlan plan = plan_sync(state);
+    const char* label = state.is_network_running ? "Cancel" : plan.label.c_str();
     float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2 +
         scaled(SYNC_BUTTON_EXTRA_WIDTH);
     float x = ImGui::GetWindowWidth() - width - scaled(HEADER_PADDING_X);
 
-    // What the worker is doing, left of the button
     if (state.is_busy && !state.busy_label.empty())
     {
         char busy[PICKER_LABEL_SIZE];
@@ -980,12 +1192,28 @@ static void render_sync_button(const AppState& state, float padding_y)
     }
 
     ImGui::SetCursorPos(ImVec2(x, padding_y));
-    ImGui::BeginDisabled(state.active_repo.empty());
+    if (state.is_network_running)
+    {
+        if (ImGui::Button("Cancel", ImVec2(width, 0)))
+        {
+            request(state, RequestKind::CANCEL_SYNC);
+        }
+        return;
+    }
+
+    bool is_disabled = plan.action == SyncAction::NONE || state.is_mutation_running;
+    ImGui::BeginDisabled(is_disabled);
     if (ImGui::Button(label, ImVec2(width, 0)))
     {
-        LOG_INFO("Header: sync button clicked (not implemented)");
+        run_sync(state, plan);
     }
     ImGui::EndDisabled();
+    if (plan.reason[0] != '\0' &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        ImGui::SetTooltip("%s", plan.reason);
+    }
+    render_publish_remote_popup(state);
 }
 
 // "up 2 down 1" arrows next to the branch picker, or a note when the branch isn't published.
@@ -2002,6 +2230,23 @@ static void handle_shortcuts(AppState& state)
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_2))
     {
         state.nav_mode = NavMode::HISTORY;
+    }
+
+    SyncPlan plan = plan_sync(state);
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_T) &&
+        !plan.remote.empty() && !state.is_mutation_running)
+    {
+        request_sync(state, RequestKind::FETCH, plan);
+    }
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P) &&
+        !state.repo.head.upstream.empty() && !plan.remote.empty() && !has_conflicts(state) &&
+        !state.is_mutation_running)
+    {
+        request_sync(state, RequestKind::PULL, plan);
+    }
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_P))
+    {
+        push_or_publish(state, plan);
     }
 }
 

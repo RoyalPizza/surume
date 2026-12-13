@@ -288,6 +288,63 @@ static void test_ahead_behind(const std::string& root)
     check(git_get_status(repo, branch, files) && branch.name.empty(), "detached HEAD has no name");
 }
 
+// Fetch, pull, push and publish against a bare repository, and picking the remote.
+static void test_sync(const std::string& root)
+{
+    std::string remote = root + "\\sync remote.git";
+    make_directory(remote);
+    run(remote, { "init", "-q", "--bare", "-b", "main" });
+
+    std::string repo = create_repo(root, "sync one");
+    commit_file(repo, "1\n", "one");
+    run(repo, { "remote", "add", "origin", remote });
+
+    RepoSnapshot snapshot;
+    std::string picked;
+    std::string upstream_branch;
+    check(git_load_snapshot(repo, snapshot) && snapshot.remotes.size() == 1 &&
+        snapshot.remotes[0] == "origin", "remotes are listed");
+    check(git_pick_remote(snapshot, picked, upstream_branch) && picked == "origin" &&
+        upstream_branch.empty(), "origin is picked for a branch without an upstream");
+
+    long cancel = 0;
+    GitResult result;
+    check(git_publish(repo, "origin", "main", result, &cancel), "publish succeeds");
+    git_load_snapshot(repo, snapshot);
+    check(snapshot.head.upstream == "origin/main", "publish sets the upstream");
+    check(git_pick_remote(snapshot, picked, upstream_branch) && picked == "origin" &&
+        upstream_branch == "main", "the upstream's remote and branch are picked");
+
+    // A second clone pushes; the first fetches, sees it's behind, and pulls
+    std::string other = root + "\\sync two";
+    run(root, { "clone", "-q", remote, other });
+    run(other, { "config", "user.name", "Test" });
+    run(other, { "config", "user.email", "test@example.com" });
+    run(other, { "config", "commit.gpgsign", "false" });
+    commit_file(other, "2\n", "two");
+    check(git_push(other, "origin", "main", result, &cancel), "push succeeds");
+
+    check(git_fetch(repo, "origin", result, &cancel), "fetch succeeds");
+    git_load_snapshot(repo, snapshot);
+    check(snapshot.head.behind == 1, "fetch shows the branch behind");
+    check(git_pull(repo, result, &cancel), "pull succeeds");
+    git_load_snapshot(repo, snapshot);
+    check(snapshot.head.behind == 0 && snapshot.commits.size() == 2, "pull brings the commit");
+
+    // Several remotes, no origin, no upstream: nothing is guessed
+    RepoSnapshot several;
+    several.remotes = { "github", "backup" };
+    check(!git_pick_remote(several, picked, upstream_branch),
+        "several remotes without origin need a choice");
+    several.head.upstream = "backup/feature/x";
+    check(git_pick_remote(several, picked, upstream_branch) && picked == "backup" &&
+        upstream_branch == "feature/x", "an upstream with slashes splits at its remote");
+
+    cancel = 1;
+    check(!git_fetch(repo, "origin", result, &cancel) && result.is_cancelled,
+        "a set cancel flag stops a fetch");
+}
+
 static void test_conflict(const std::string& root)
 {
     std::string repo = create_repo(root, "conflict");
@@ -608,6 +665,7 @@ int main()
     test_status(root);
     test_branches_and_log(root);
     test_ahead_behind(root);
+    test_sync(root);
     test_conflict(root);
     test_commit_paths(root);
     test_diff(root);

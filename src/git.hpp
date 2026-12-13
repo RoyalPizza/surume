@@ -10,17 +10,57 @@ struct GitResult
     int exit_code = -1;
     std::string output;       // stdout
     std::string error_output; // stderr
+    bool is_cancelled = false; // a network command stopped by its cancel flag
 };
 
+// Use this git executable for every command (empty: "git" from PATH). Call before any command
+// runs on another thread; the worker thread sets it through a FIND_GIT job.
+void git_set_executable(const std::string& path);
+
 // Run git with args in repo_path (empty = current directory). Arguments are passed as a
-// vector and quoted for the Windows command line; there is no shell. Text is UTF-8.
-// Returns true if git ran and exited 0. result is filled either way.
+// vector and quoted for the Windows command line; there is no shell. Text is UTF-8. Local
+// commands are stopped after a fixed timeout. Returns true if git ran and exited 0. result is
+// filled either way.
 bool git_run(const std::string& repo_path, const std::vector<std::string>& args,
     GitResult& result);
 
-// Check that git can be run from PATH. Returns false if it can't; executable is set to the
-// command used to run it.
+// git_run for commands that talk to a remote: no timeout, and stopped (with every helper it
+// started, like credential managers) as soon as *cancel becomes non-zero. Returns false if
+// cancelled, with result.is_cancelled set.
+bool git_run_network(const std::string& repo_path, const std::vector<std::string>& args,
+    GitResult& result, const volatile long* cancel);
+
+// Check that the configured git runs. Returns false if it can't; executable is set to its
+// version line.
 bool git_find_executable(std::string& executable);
+
+// List the repository's remotes. Returns false on error.
+bool git_get_remotes(const std::string& repo_path, std::vector<std::string>& remotes);
+
+// Fetch from a remote. Returns false on failure or cancel.
+bool git_fetch(const std::string& repo_path, const std::string& remote, GitResult& result,
+    const volatile long* cancel);
+
+// Pull the current branch from its upstream, merging unless pull.rebase is configured.
+// Returns false on failure (including conflicts) or cancel.
+bool git_pull(const std::string& repo_path, GitResult& result, const volatile long* cancel);
+
+// Push the current branch to its upstream branch, upstream_branch without the remote
+// ("feature/x" for "origin/feature/x"). Returns false on failure or cancel.
+bool git_push(const std::string& repo_path, const std::string& remote,
+    const std::string& upstream_branch, GitResult& result, const volatile long* cancel);
+
+// The remote that sync talks to: the upstream's remote, else origin, else the only remote.
+// upstream_branch is the upstream without the remote ("feature/x"), empty with no upstream.
+// Returns false when there is none to pick: no remotes, the upstream's remote is gone, or
+// several remotes without origin for a branch that has no upstream.
+bool git_pick_remote(const RepoSnapshot& snapshot, std::string& remote,
+    std::string& upstream_branch);
+
+// Push the current branch to remote under the same name and make it the upstream. Returns
+// false on failure or cancel.
+bool git_publish(const std::string& repo_path, const std::string& remote,
+    const std::string& branch, GitResult& result, const volatile long* cancel);
 
 // Validate path as a repository root. Returns false if path isn't inside a work tree or is
 // a subfolder of one. root is the normalized root with backslashes.

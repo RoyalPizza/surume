@@ -20,6 +20,7 @@ static std::vector<JobResult> results;
 static bool is_running_job = false;
 static Job running_job;
 static bool is_stop_requested = false;
+static volatile long cancel_requested = 0; // read by git while a network job runs
 
 static bool is_mutation(JobKind kind)
 {
@@ -34,6 +35,10 @@ static bool is_mutation(JobKind kind)
         case JobKind::STASH_AND_CHECKOUT:
         case JobKind::STASH_POP:
         case JobKind::STASH_DROP:
+        case JobKind::FETCH:
+        case JobKind::PULL:
+        case JobKind::PUSH:
+        case JobKind::PUBLISH:
             return true;
         case JobKind::FIND_GIT:
         case JobKind::OPEN_REPO:
@@ -46,6 +51,12 @@ static bool is_mutation(JobKind kind)
             return false;
     }
     return false;
+}
+
+static bool is_network(JobKind kind)
+{
+    return kind == JobKind::FETCH || kind == JobKind::PULL || kind == JobKind::PUSH ||
+        kind == JobKind::PUBLISH;
 }
 
 static const char* job_label(JobKind kind)
@@ -83,6 +94,14 @@ static const char* job_label(JobKind kind)
             return "Discarding stash";
         case JobKind::LOAD_STASH_DIFF:
             return "Loading stash";
+        case JobKind::FETCH:
+            return "Fetching";
+        case JobKind::PULL:
+            return "Pulling";
+        case JobKind::PUSH:
+            return "Pushing";
+        case JobKind::PUBLISH:
+            return "Publishing branch";
     }
     return "Working";
 }
@@ -97,6 +116,18 @@ static void finish_mutation(const Job& job, bool is_success, const GitResult& gi
         result.error = git_error_text(git_result);
     }
     result.has_snapshot = git_load_snapshot(job.repo_path, result.snapshot);
+}
+
+// finish_mutation for network jobs: a cancel isn't an error to show.
+static void finish_network(const Job& job, bool is_success, const GitResult& git_result,
+    JobResult& result)
+{
+    finish_mutation(job, is_success, git_result, result);
+    result.is_cancelled = git_result.is_cancelled;
+    if (result.is_cancelled)
+    {
+        result.error.clear();
+    }
 }
 
 static void run_open_repo(const Job& job, JobResult& result)
@@ -127,10 +158,13 @@ static void run_job(const Job& job, JobResult& result)
     switch (job.kind)
     {
         case JobKind::FIND_GIT:
+            git_set_executable(job.text);
             result.is_success = git_find_executable(result.git_executable);
             if (!result.is_success)
             {
-                result.error = "Git is not installed or could not be found on PATH.";
+                result.error = job.text.empty() ?
+                    "Git is not installed or could not be found on PATH." :
+                    "Git could not be run from " + job.text + ".";
             }
             break;
 
@@ -239,6 +273,37 @@ static void run_job(const Job& job, JobResult& result)
             result.diff_path = job.text;
             result.is_success = git_get_stash_diff(job.repo_path, job.text, result.diff);
             break;
+
+        case JobKind::FETCH:
+        {
+            result.is_automatic = job.flag;
+            bool is_success = git_fetch(job.repo_path, job.text, git_result, &cancel_requested);
+            finish_network(job, is_success, git_result, result);
+            break;
+        }
+
+        case JobKind::PULL:
+        {
+            bool is_success = git_pull(job.repo_path, git_result, &cancel_requested);
+            finish_network(job, is_success, git_result, result);
+            break;
+        }
+
+        case JobKind::PUSH:
+        {
+            bool is_success = git_push(job.repo_path, job.text, job.text2, git_result,
+                &cancel_requested);
+            finish_network(job, is_success, git_result, result);
+            break;
+        }
+
+        case JobKind::PUBLISH:
+        {
+            bool is_success = git_publish(job.repo_path, job.text, job.text2, git_result,
+                &cancel_requested);
+            finish_network(job, is_success, git_result, result);
+            break;
+        }
     }
 }
 
@@ -261,6 +326,7 @@ static DWORD WINAPI worker_main(LPVOID)
         queue.erase(queue.begin());
         running_job = job;
         is_running_job = true;
+        InterlockedExchange(&cancel_requested, 0);
         ReleaseSRWLockExclusive(&lock);
 
         LOG_INFO("job start: %s", job_label(job.kind));
@@ -303,6 +369,7 @@ void jobs_stop()
         return;
     }
 
+    jobs_cancel_network(); // a network job has no timeout; don't wait on it at exit
     AcquireSRWLockExclusive(&lock);
     is_stop_requested = true;
     queue.clear();
@@ -351,14 +418,21 @@ bool jobs_pop_result(JobResult& result)
     return has_result;
 }
 
+void jobs_cancel_network()
+{
+    InterlockedExchange(&cancel_requested, 1);
+}
+
 void* jobs_wake_event()
 {
     return wake_event;
 }
 
-bool jobs_get_status(bool& is_mutation_pending, std::string& running_label)
+bool jobs_get_status(bool& is_mutation_pending, bool& is_network_running,
+    std::string& running_label)
 {
     AcquireSRWLockShared(&lock);
+    is_network_running = is_running_job && is_network(running_job.kind);
     bool is_busy = is_running_job || !queue.empty();
     is_mutation_pending = is_running_job && is_mutation(running_job.kind);
     for (const Job& queued : queue)
