@@ -172,6 +172,8 @@ enum class RequestKind
     MARK_RESOLVED,    // text: conflicted file path
     CONTINUE_OPERATION, // continue the merge, rebase, cherry-pick or revert in progress
     ABORT_OPERATION,  // abort it
+    PICK_CLONE_FOLDER, // text: folder to start in; the choice lands in picked_clone_folder
+    CLONE,            // text: URL, text2: folder to create
 };
 
 struct Request
@@ -271,6 +273,8 @@ struct AppState
     bool is_delete_branch_modal_requested = false;
     bool is_about_modal_requested = false;
     bool is_settings_modal_requested = false;
+    bool is_clone_modal_requested = false;
+    std::string picked_clone_folder; // set by main.cpp after PICK_CLONE_FOLDER, taken by the GUI
 
     // Last error shown to the user; empty when there is nothing to show. status_details holds
     // Git's own output behind it, for the Details toggle (empty when there is none).

@@ -438,6 +438,12 @@ bool git_push(const std::string& repo_path, const std::string& remote,
         result, cancel);
 }
 
+bool git_clone(const std::string& url, const std::string& folder, GitResult& result,
+    const volatile long* cancel)
+{
+    return git_run_network("", { "clone", "--", url, folder }, result, cancel);
+}
+
 bool git_publish(const std::string& repo_path, const std::string& remote,
     const std::string& branch, GitResult& result, const volatile long* cancel)
 {

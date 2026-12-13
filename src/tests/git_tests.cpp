@@ -340,6 +340,13 @@ static void test_sync(const std::string& root)
     check(git_pick_remote(several, picked, upstream_branch) && picked == "backup" &&
         upstream_branch == "feature/x", "an upstream with slashes splits at its remote");
 
+    cancel = 0;
+    std::string cloned = root + "\\sync clone";
+    check(git_clone(remote, cloned, result, &cancel), "clone succeeds");
+    RepoSnapshot cloned_snapshot;
+    check(git_load_snapshot(cloned, cloned_snapshot) && cloned_snapshot.commits.size() == 2 &&
+        cloned_snapshot.head.upstream == "origin/main", "the clone has the commits and upstream");
+
     cancel = 1;
     check(!git_fetch(repo, "origin", result, &cancel) && result.is_cancelled,
         "a set cancel flag stops a fetch");

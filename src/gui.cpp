@@ -67,6 +67,9 @@ constexpr float BRANCH_MODAL_WIDTH = 380.0f;
 constexpr float CREATE_BRANCH_BUTTON_WIDTH = 150.0f;
 constexpr float DELETE_LIST_HEIGHT = 120.0f;
 constexpr float DELETE_LIST_MAX_HEIGHT = 150.0f;
+constexpr float CLONE_MODAL_WIDTH = 520.0f;
+constexpr float CLONE_LABEL_WIDTH = 90.0f;
+constexpr float BROWSE_BUTTON_WIDTH = 90.0f;
 
 // Text buffers
 constexpr int PICKER_LABEL_SIZE = 160;
@@ -103,6 +106,10 @@ static BranchInfo pending_checkout;         // branch to switch to after the sta
 static bool is_switch_modal_requested = false;
 static bool is_publish_remote_popup_requested = false;
 static bool is_status_details_open = false;
+static char clone_url[SETTINGS_PATH_SIZE] = {};
+static char clone_folder[SETTINGS_PATH_SIZE] = {}; // the folder the clone goes into
+static char clone_name[BRANCH_NAME_SIZE] = {};     // the new folder's name, from the URL
+static bool is_clone_name_edited = false;
 static bool is_drop_stash_modal_requested = false;
 static NavMode shown_nav_mode = NavMode::CHANGES;
 static bool should_scroll_to_selection = false; // set by arrow keys; the row scrolls into view
@@ -444,6 +451,115 @@ static void render_settings_modal(AppState& state)
     ImGui::EndPopup();
 }
 
+// The repository's name from its URL: the last path part without ".git"
+// ("https://host/user/surume.git" and "git@host:user/surume" give "surume").
+static std::string name_from_url(const std::string& url)
+{
+    std::string name = url;
+    while (!name.empty() && (name.back() == '/' || name.back() == '\\'))
+    {
+        name.pop_back();
+    }
+    size_t cut = name.find_last_of("/\\:");
+    if (cut != std::string::npos)
+    {
+        name = name.substr(cut + 1);
+    }
+    constexpr const char* GIT_SUFFIX = ".git";
+    size_t suffix_length = strlen(GIT_SUFFIX);
+    if (name.size() > suffix_length &&
+        name.compare(name.size() - suffix_length, suffix_length, GIT_SUFFIX) == 0)
+    {
+        name.resize(name.size() - suffix_length);
+    }
+    return name;
+}
+
+static void render_clone_modal(AppState& state)
+{
+    ImGui::SetNextWindowSize(ImVec2(scaled(CLONE_MODAL_WIDTH), 0), ImGuiCond_Always);
+    if (!ImGui::BeginPopupModal("Clone Repository", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        return;
+    }
+
+    if (!state.picked_clone_folder.empty())
+    {
+        strncpy_s(clone_folder, state.picked_clone_folder.c_str(), sizeof(clone_folder) - 1);
+        state.picked_clone_folder.clear();
+    }
+
+    float label_width = scaled(CLONE_LABEL_WIDTH);
+    float input_width = ImGui::GetContentRegionAvail().x - label_width -
+        ImGui::GetStyle().ItemSpacing.x;
+    ImGui::Text("URL");
+    ImGui::SameLine(label_width);
+    ImGui::SetNextItemWidth(input_width);
+    if (ImGui::IsWindowAppearing())
+    {
+        ImGui::SetKeyboardFocusHere();
+    }
+    if (ImGui::InputTextWithHint("##cloneurl", "https://github.com/user/repo.git", clone_url,
+        sizeof(clone_url)) && !is_clone_name_edited)
+    {
+        strncpy_s(clone_name, name_from_url(clone_url).c_str(), sizeof(clone_name) - 1);
+    }
+
+    ImGui::Text("Into folder");
+    ImGui::SameLine(label_width);
+    float browse_width = scaled(BROWSE_BUTTON_WIDTH);
+    ImGui::SetNextItemWidth(input_width - browse_width - ImGui::GetStyle().ItemSpacing.x);
+    ImGui::InputTextWithHint("##clonefolder", "Folder that will hold the repository",
+        clone_folder, sizeof(clone_folder));
+    ImGui::SameLine();
+    if (ImGui::Button("Browse...", ImVec2(browse_width, 0)))
+    {
+        request_text(state, RequestKind::PICK_CLONE_FOLDER, clone_folder);
+    }
+
+    ImGui::Text("Name");
+    ImGui::SameLine(label_width);
+    ImGui::SetNextItemWidth(input_width);
+    if (ImGui::InputText("##clonename", clone_name, sizeof(clone_name)))
+    {
+        is_clone_name_edited = clone_name[0] != '\0';
+    }
+
+    std::string destination = std::string(clone_folder) + "\\" + clone_name;
+    bool is_valid = clone_url[0] != '\0' && clone_folder[0] != '\0' && clone_name[0] != '\0';
+    ImGui::Spacing();
+    if (is_valid)
+    {
+        ImGui::TextDisabled("Creates %s", destination.c_str());
+    }
+    else
+    {
+        ImGui::TextDisabled("Enter a URL and a folder.");
+    }
+    ImGui::Separator();
+
+    ImGui::BeginDisabled(!is_valid || state.is_network_running);
+    if (ImGui::Button("Clone", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
+    {
+        Request clone;
+        clone.kind = RequestKind::CLONE;
+        clone.text = clone_url;
+        clone.text2 = destination;
+        state.requests.push_back(clone);
+        clone_url[0] = '\0';
+        clone_name[0] = '\0';
+        is_clone_name_edited = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
+    {
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
 static void create_branch(AppState& state)
 {
     LOG_INFO("NewBranchModal: creating branch '%s'", new_branch_name);
@@ -711,6 +827,16 @@ static void open_requested_modals(AppState& state)
         ImGui::OpenPopup("Settings");
         state.is_settings_modal_requested = false;
     }
+    if (state.is_clone_modal_requested)
+    {
+        ImGui::OpenPopup("Clone Repository");
+        state.is_clone_modal_requested = false;
+        if (clone_folder[0] == '\0')
+        {
+            strncpy_s(clone_folder, state.settings.default_open_directory.c_str(),
+                sizeof(clone_folder) - 1);
+        }
+    }
     if (state.is_new_branch_modal_requested)
     {
         ImGui::OpenPopup("New Branch");
@@ -737,6 +863,10 @@ static void render_file_menu(AppState& state)
     if (ImGui::MenuItem("Open Repository...", "Ctrl+O", false, can_open_repos(state)))
     {
         request(state, RequestKind::OPEN_REPO_DIALOG);
+    }
+    if (ImGui::MenuItem("Clone Repository...", "Ctrl+Shift+O", false, can_open_repos(state)))
+    {
+        state.is_clone_modal_requested = true;
     }
     ImGui::Separator();
     if (ImGui::MenuItem("Settings..."))
@@ -2491,12 +2621,17 @@ static void render_empty_state(AppState& state, ImVec2 available)
         return;
     }
 
-    float button_height = ImGui::GetFrameHeight();
-    ImGui::SetCursorPos(ImVec2((available.x - scaled(EMPTY_STATE_BUTTON_WIDTH)) * 0.5f,
-        (available.y - button_height * 2) * 0.5f));
+    float button_height = ImGui::GetFrameHeightWithSpacing();
+    float button_x = (available.x - scaled(EMPTY_STATE_BUTTON_WIDTH)) * 0.5f;
+    ImGui::SetCursorPos(ImVec2(button_x, (available.y - button_height * 3) * 0.5f));
     if (ImGui::Button("Open repository...", ImVec2(scaled(EMPTY_STATE_BUTTON_WIDTH), 0)))
     {
         request(state, RequestKind::OPEN_REPO_DIALOG);
+    }
+    ImGui::SetCursorPosX(button_x);
+    if (ImGui::Button("Clone repository...", ImVec2(scaled(EMPTY_STATE_BUTTON_WIDTH), 0)))
+    {
+        state.is_clone_modal_requested = true;
     }
 
     float text_width = ImGui::CalcTextSize("No repository open").x;
@@ -2781,6 +2916,11 @@ static void handle_shortcuts(AppState& state)
     {
         request_text(state, RequestKind::OPEN_IN_EDITOR, "");
     }
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_O) &&
+        can_open_repos(state))
+    {
+        state.is_clone_modal_requested = true;
+    }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O) && can_open_repos(state))
     {
         request(state, RequestKind::OPEN_REPO_DIALOG);
@@ -2836,6 +2976,7 @@ void gui_render(AppState& state)
     open_requested_modals(state);
     render_about_modal();
     render_settings_modal(state);
+    render_clone_modal(state);
     render_new_branch_modal(state);
     render_delete_branch_modal(state);
     render_discard_modal(state);

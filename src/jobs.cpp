@@ -51,6 +51,7 @@ static bool is_mutation(JobKind kind)
         case JobKind::LOAD_COMMIT_DIFF:
         case JobKind::LOAD_LAST_COMMIT:
         case JobKind::LOAD_STASH_DIFF:
+        case JobKind::CLONE: // creates a repository; the open one is untouched
             return false;
     }
     return false;
@@ -59,7 +60,7 @@ static bool is_mutation(JobKind kind)
 static bool is_network(JobKind kind)
 {
     return kind == JobKind::FETCH || kind == JobKind::PULL || kind == JobKind::PUSH ||
-        kind == JobKind::PUBLISH;
+        kind == JobKind::PUBLISH || kind == JobKind::CLONE;
 }
 
 static const char* job_label(JobKind kind)
@@ -111,6 +112,8 @@ static const char* job_label(JobKind kind)
             return "Continuing";
         case JobKind::ABORT_OPERATION:
             return "Aborting";
+        case JobKind::CLONE:
+            return "Cloning";
     }
     return "Working";
 }
@@ -337,6 +340,16 @@ static void run_job(const Job& job, JobResult& result)
             finish_mutation(job, is_success, git_result, result);
             break;
         }
+
+        case JobKind::CLONE:
+            result.message = job.text2;
+            result.is_success = git_clone(job.text, job.text2, git_result, &cancel_requested);
+            result.is_cancelled = git_result.is_cancelled;
+            if (!result.is_success && !result.is_cancelled)
+            {
+                result.error = git_error_text(git_result);
+            }
+            break;
     }
 }
 

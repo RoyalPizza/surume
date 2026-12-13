@@ -33,6 +33,7 @@ enum class JobKind
     MARK_RESOLVED,   // paths: conflicted files
     CONTINUE_OPERATION, // continue the merge, rebase, cherry-pick or revert in progress
     ABORT_OPERATION, // abort it
+    CLONE,           // text: URL, text2: folder to create; no repository
 };
 
 struct Job
@@ -62,7 +63,7 @@ struct JobResult
     std::string diff_path; // file the diff belongs to
     std::string commit_hash; // for LOAD_COMMIT and LOAD_COMMIT_DIFF
     CommitDetails commit_details;
-    std::string message;     // for LOAD_LAST_COMMIT
+    std::string message;     // for LOAD_LAST_COMMIT; the new folder for CLONE
     bool is_pushed = false;  // for LOAD_LAST_COMMIT
     std::string git_executable; // for FIND_GIT
     bool is_cancelled = false;  // a network job stopped by jobs_cancel_network

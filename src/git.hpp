@@ -57,6 +57,11 @@ bool git_push(const std::string& repo_path, const std::string& remote,
 bool git_pick_remote(const RepoSnapshot& snapshot, std::string& remote,
     std::string& upstream_branch);
 
+// Clone url into folder (which must not exist or be empty). Returns false on failure or
+// cancel; a cancelled clone may leave a partly filled folder.
+bool git_clone(const std::string& url, const std::string& folder, GitResult& result,
+    const volatile long* cancel);
+
 // Push the current branch to remote under the same name and make it the upstream. Returns
 // false on failure or cancel.
 bool git_publish(const std::string& repo_path, const std::string& remote,

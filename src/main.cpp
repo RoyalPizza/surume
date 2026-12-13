@@ -1374,6 +1374,8 @@ static const char* failure_prefix(JobKind kind)
             return "Could not continue: ";
         case JobKind::ABORT_OPERATION:
             return "Could not abort: ";
+        case JobKind::CLONE:
+            return "Clone failed: ";
         case JobKind::FIND_GIT:
         case JobKind::OPEN_REPO:
         case JobKind::REFRESH:
@@ -1416,6 +1418,26 @@ static void apply_result(AppState& state, const JobResult& result)
             }
             // Without git every open fails; keep the message that says so, and keep
             // remembering the repository for the next launch
+            return;
+
+        case JobKind::CLONE:
+            if (result.is_success)
+            {
+                queue_open_repo(state, result.message, "The clone could not be opened.");
+            }
+            else if (result.is_cancelled)
+            {
+                state.status_message = "Clone cancelled. " + result.message +
+                    " may be partly filled.";
+                state.status_details.clear();
+            }
+            else
+            {
+                std::string explanation = git_explain_error(result.error);
+                state.status_message = failure_prefix(result.kind) +
+                    (explanation.empty() ? first_line(result.error) : explanation);
+                state.status_details = result.error;
+            }
             return;
 
         case JobKind::REFRESH:
@@ -1824,6 +1846,26 @@ static void handle_request(AppState& state, const Request& request, Window& wind
         case RequestKind::ABORT_OPERATION:
             queue_repo_job(state, request, JobKind::ABORT_OPERATION);
             break;
+
+        case RequestKind::PICK_CLONE_FOLDER:
+        {
+            std::string folder;
+            if (pick_folder(window.hwnd, L"Clone Into", request.text, folder))
+            {
+                state.picked_clone_folder = folder;
+            }
+            break;
+        }
+
+        case RequestKind::CLONE:
+        {
+            Job job = make_job(state, JobKind::CLONE);
+            job.repo_path.clear();
+            job.text = request.text;
+            job.text2 = request.text2;
+            jobs_push(job);
+            break;
+        }
 
         case RequestKind::REMOVE_RECENT_REPO:
             state.recent_repos.erase(std::remove(state.recent_repos.begin(),
