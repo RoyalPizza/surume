@@ -27,6 +27,8 @@ constexpr int RENAME_FIELDS = 9;    // "2 XY sub mH mI mW hH hI Xscore path"
 constexpr int UNMERGED_FIELDS = 10; // "u XY sub m1 m2 m3 mW h1 h2 h3 path"
 constexpr DWORD RESOLVED_PATH_SIZE = 32768; // longest Windows path
 constexpr int DIFF_TAB_COLUMNS = 4;
+constexpr const char* DIFF_FILE_PREFIX = "diff ";
+constexpr int DIFF_FILE_PREFIX_LENGTH = 5;
 constexpr const char* EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 // The git executable; set on the thread that runs commands (see git_set_executable)
@@ -681,9 +683,135 @@ static void delete_file(const std::string& path)
     DeleteFileW(to_wide(path).data());
 }
 
-bool git_commit_paths(const std::string& repo_path, const std::vector<std::string>& paths,
-    const std::string& summary, const std::string& description, bool is_amend,
+// Write text to a new temporary file. Returns false if it can't be written.
+static bool write_temp_file(const std::string& text, std::string& file_path)
+{
+    wchar_t temp_dir[MAX_PATH] = {};
+    wchar_t temp_file[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, temp_dir) == 0 ||
+        GetTempFileNameW(temp_dir, L"sur", 0, temp_file) == 0)
+    {
+        return false;
+    }
+
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, temp_file, L"wb") != 0 || file == nullptr)
+    {
+        return false;
+    }
+    bool is_written = fwrite(text.data(), 1, text.size(), file) == text.size();
+    fclose(file);
+    file_path = to_utf8(temp_file);
+    if (!is_written)
+    {
+        delete_file(file_path);
+    }
+    return is_written;
+}
+
+// Stage a patch (from git_build_partial_patch) without touching the working tree.
+static bool apply_to_index(const std::string& repo_path, const std::string& patch,
     GitResult& result)
+{
+    std::string patch_file;
+    if (!write_temp_file(patch, patch_file))
+    {
+        result = {};
+        result.error_output = "Could not write the selected lines to a patch file.";
+        return false;
+    }
+    bool is_applied = git_run(repo_path, { "apply", "--cached", "--recount",
+        "--whitespace=nowarn", patch_file }, result);
+    delete_file(patch_file);
+    return is_applied;
+}
+
+bool git_build_partial_patch(const std::string& diff, const std::vector<DiffLine>& lines,
+    const std::vector<char>& is_excluded, std::string& patch)
+{
+    patch.clear();
+    std::string header;
+    std::string hunk;
+    bool is_in_hunk = false;
+    bool has_selected_change = false; // in the current hunk
+    bool has_any_change = false;
+    bool was_line_kept = true; // for "\ No newline at end of file", which follows its line
+
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        const DiffLine& line = lines[i];
+        std::string text = diff.substr(line.start, line.length) + "\n";
+        bool is_line_excluded = i < is_excluded.size() && is_excluded[i] != 0;
+        switch (line.kind)
+        {
+            case DiffLineKind::HEADER:
+                if (!is_in_hunk)
+                {
+                    header += text;
+                }
+                break;
+
+            case DiffLineKind::HUNK:
+                if (has_selected_change)
+                {
+                    patch += hunk;
+                }
+                hunk = text;
+                is_in_hunk = true;
+                has_selected_change = false;
+                was_line_kept = true;
+                break;
+
+            case DiffLineKind::ADDED:
+                was_line_kept = !is_line_excluded;
+                if (!is_line_excluded)
+                {
+                    hunk += text;
+                    has_selected_change = true;
+                    has_any_change = true;
+                }
+                break;
+
+            case DiffLineKind::REMOVED:
+                was_line_kept = true;
+                if (is_line_excluded)
+                {
+                    hunk += " " + text.substr(1); // kept in the file: context
+                }
+                else
+                {
+                    hunk += text;
+                    has_selected_change = true;
+                    has_any_change = true;
+                }
+                break;
+
+            case DiffLineKind::CONTEXT:
+                if (text[0] != '\\' || was_line_kept)
+                {
+                    hunk += text;
+                }
+                was_line_kept = true;
+                break;
+        }
+    }
+    if (has_selected_change)
+    {
+        patch += hunk;
+    }
+
+    if (!has_any_change)
+    {
+        patch.clear();
+        return false;
+    }
+    patch = header + patch;
+    return true;
+}
+
+bool git_commit_paths(const std::string& repo_path, const std::vector<std::string>& paths,
+    const std::vector<std::string>& patches, const std::string& summary,
+    const std::string& description, bool is_amend, GitResult& result)
 {
     // Index back to HEAD, or empty for a repository with no commits yet
     if (git_run(repo_path, { "rev-parse", "--verify", "-q", "HEAD" }, result))
@@ -711,6 +839,14 @@ bool git_commit_paths(const std::string& repo_path, const std::vector<std::strin
             "--pathspec-from-file=" + pathspec_file, "--pathspec-file-nul" }, result);
         delete_file(pathspec_file);
         if (!is_added)
+        {
+            return false;
+        }
+    }
+
+    for (const std::string& patch : patches)
+    {
+        if (!apply_to_index(repo_path, patch, result))
         {
             return false;
         }
@@ -1245,6 +1381,7 @@ void git_parse_diff_lines(const std::string& diff, std::vector<DiffLine>& lines,
     const char* text = diff.c_str();
     int size = (int)diff.size();
     int start = 0;
+    bool is_in_hunk = false;
     while (start < size)
     {
         int end = start;
@@ -1259,6 +1396,32 @@ void git_parse_diff_lines(const std::string& diff, std::vector<DiffLine>& lines,
         line.start = start;
         line.length = end - start;
         line.kind = classify_diff_line(text + start, text + end);
+        // Inside a hunk only the first character counts: "+++x" is an added "++x", not a
+        // file header. A new file's "diff " line ends the hunk (stash diffs hold several).
+        if (is_in_hunk)
+        {
+            bool is_next_file = line.length >= DIFF_FILE_PREFIX_LENGTH &&
+                strncmp(text + start, DIFF_FILE_PREFIX, DIFF_FILE_PREFIX_LENGTH) == 0;
+            char first = line.length > 0 ? text[start] : ' ';
+            if (is_next_file)
+            {
+                line.kind = DiffLineKind::HEADER;
+                is_in_hunk = false;
+            }
+            else if (first == '+')
+            {
+                line.kind = DiffLineKind::ADDED;
+            }
+            else if (first == '-')
+            {
+                line.kind = DiffLineKind::REMOVED;
+            }
+            else if (first != '@')
+            {
+                line.kind = DiffLineKind::CONTEXT;
+            }
+        }
+        is_in_hunk = is_in_hunk || line.kind == DiffLineKind::HUNK;
         lines.push_back(line);
         if (columns > max_columns)
         {

@@ -14,7 +14,8 @@ enum class JobKind
     LOAD_DIFF,       // file: the file to diff
     LOAD_COMMIT,     // text: commit hash
     LOAD_COMMIT_DIFF, // text: commit hash, file: the file in that commit
-    COMMIT,          // paths: files, text: summary, text2: description, flag: amend
+    COMMIT,          // paths: files, patches: parts of files, text: summary, text2:
+                     // description, flag: amend
     LOAD_LAST_COMMIT, // read the last commit's message and whether it's pushed
     CHECKOUT_BRANCH, // text: branch name, flag: is a remote branch
     CREATE_BRANCH,   // text: branch name
@@ -41,6 +42,7 @@ struct Job
     bool flag = false;
     FileStatus file;
     std::vector<std::string> paths;
+    std::vector<std::string> patches;
     std::vector<FileStatus> files;
 };
 

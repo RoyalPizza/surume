@@ -1180,14 +1180,21 @@ static void clear_history_selection(AppState& state)
 static void prune_unticked(AppState& state)
 {
     std::unordered_map<std::string, bool> kept;
+    std::unordered_map<std::string, LineSelection> kept_lines;
     for (const FileStatus& file : state.repo.files)
     {
         if (state.unticked_paths.count(file.path) != 0)
         {
             kept[file.path] = true;
         }
+        auto selection = state.line_selections.find(file.path);
+        if (selection != state.line_selections.end())
+        {
+            kept_lines[file.path] = selection->second;
+        }
     }
     state.unticked_paths.swap(kept);
+    state.line_selections.swap(kept_lines);
 }
 
 static void clear_commit_text(AppState& state)
@@ -1240,6 +1247,13 @@ static void keep_stash_selection(AppState& state)
 
 static void apply_snapshot(AppState& state, const RepoSnapshot& snapshot)
 {
+    // Selected lines are changes against HEAD: a new HEAD (commit, pull, switch) voids them
+    std::string old_head = state.repo.commits.empty() ? "" : state.repo.commits[0].full_hash;
+    std::string new_head = snapshot.commits.empty() ? "" : snapshot.commits[0].full_hash;
+    if (old_head != new_head || state.repo.head.name != snapshot.head.name)
+    {
+        state.line_selections.clear();
+    }
     state.repo = snapshot;
     prune_unticked(state);
     keep_stash_selection(state);
@@ -1276,6 +1290,7 @@ static void apply_open_repo(AppState& state, const JobResult& result)
     clear_diff(state.diff);
     state.status_message.clear();
     state.unticked_paths.clear();
+    state.line_selections.clear();
     state.selected_stash_ref.clear();
     clear_diff(state.stash_diff);
     state.is_amend = false;
@@ -1395,6 +1410,12 @@ static void apply_result(AppState& state, const JobResult& result)
         if (result.diff_path == state.selected_file_path)
         {
             set_diff(state.diff, result.is_success ? result.diff : "");
+            auto selection = state.line_selections.find(result.diff_path);
+            if (selection != state.line_selections.end() &&
+                selection->second.diff_text != state.diff.text)
+            {
+                state.line_selections.erase(selection); // the file changed since
+            }
         }
         return;
     }
@@ -1567,6 +1588,23 @@ static void queue_commit(const AppState& state)
         {
             continue;
         }
+
+        // A partially ticked file goes in as a patch of its selected lines
+        auto selection = state.line_selections.find(file.path);
+        if (selection != state.line_selections.end())
+        {
+            std::vector<DiffLine> lines;
+            int max_columns = 0;
+            git_parse_diff_lines(selection->second.diff_text, lines, max_columns);
+            std::string patch;
+            if (git_build_partial_patch(selection->second.diff_text, lines,
+                selection->second.is_excluded, patch))
+            {
+                job.patches.push_back(patch);
+            }
+            continue;
+        }
+
         job.paths.push_back(file.path);
         if (!file.old_path.empty())
         {

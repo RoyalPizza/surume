@@ -345,6 +345,60 @@ static void test_sync(const std::string& root)
         "a set cancel flag stops a fetch");
 }
 
+// Commit only some changed lines of a file; the rest stays in the working tree.
+static void test_partial_commit(const std::string& root)
+{
+    std::string repo = create_repo(root, "partial");
+    write_file(repo + "\\p.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n");
+    run(repo, { "add", "p.txt" });
+    run(repo, { "commit", "-q", "-m", "base" });
+
+    // Change line b (first hunk) and replace k (second hunk); add "++x", which a parser
+    // that looks for "+++" would take for a file header
+    write_file(repo + "\\p.txt", "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nK\n++x\nl\n");
+    std::vector<FileStatus> files;
+    git_get_status(repo, files);
+    const FileStatus* file = find_file(files, "p.txt");
+    std::string diff;
+    check(file != nullptr && git_get_diff(repo, *file, diff), "partial: diff loads");
+
+    std::vector<DiffLine> lines;
+    int max_columns = 0;
+    git_parse_diff_lines(diff, lines, max_columns);
+    std::vector<char> excluded(lines.size(), 0);
+    bool is_plus_line_added = false;
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        std::string text = diff.substr(lines[i].start, lines[i].length);
+        if (text == "+++x")
+        {
+            is_plus_line_added = lines[i].kind == DiffLineKind::ADDED;
+        }
+        // Leave out the second hunk's changes: "-k", "+K" and "+++x"
+        if (text == "-k" || text == "+K" || text == "+++x")
+        {
+            excluded[i] = 1;
+        }
+    }
+    check(is_plus_line_added, "an added line starting with ++ is an added line");
+
+    std::string patch;
+    check(git_build_partial_patch(diff, lines, excluded, patch), "partial: patch builds");
+    GitResult result;
+    check(git_commit_paths(repo, {}, { patch }, "only b", "", false, result),
+        "partial: commit of the selected lines succeeds");
+    GitResult shown;
+    git_run(repo, { "show", "HEAD:p.txt" }, shown);
+    check_equal(shown.output, "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n",
+        "partial: the commit holds only the selected change");
+    git_get_status(repo, files);
+    check(find_file(files, "p.txt") != nullptr, "partial: the other changes stay uncommitted");
+
+    std::vector<char> nothing(lines.size(), 1);
+    check(!git_build_partial_patch(diff, lines, nothing, patch),
+        "partial: nothing selected builds no patch");
+}
+
 static void test_conflict(const std::string& root)
 {
     std::string repo = create_repo(root, "conflict");
@@ -371,7 +425,7 @@ static void test_commit_paths(const std::string& root)
     // First commit in a repository with no HEAD yet, with only one of two new files
     write_file(repo + "\\a.txt", "a\n");
     write_file(repo + "\\b.txt", "b\n");
-    check(git_commit_paths(repo, { "a.txt" }, "first", "", false, result),
+    check(git_commit_paths(repo, { "a.txt" }, {}, "first", "", false, result),
         "first commit with no HEAD");
     std::vector<FileStatus> files;
     git_get_status(repo, files);
@@ -391,7 +445,7 @@ static void test_commit_paths(const std::string& root)
     run(repo, { "mv", "c.txt", "d.txt" });
 
     // Tick the deletion and the rename (both sides) but not a.txt
-    check(git_commit_paths(repo, { "b.txt", "d.txt", "c.txt" }, "delete and rename", "", false,
+    check(git_commit_paths(repo, { "b.txt", "d.txt", "c.txt" }, {}, "delete and rename", "", false,
         result),
         "commit a deletion and a rename");
     git_get_status(repo, files);
@@ -405,7 +459,7 @@ static void test_commit_paths(const std::string& root)
         "commit has the deletion and the rename");
 
     // Nothing ticked: the commit fails with git's reason on stdout
-    check(!git_commit_paths(repo, {}, "empty", "", false, result) &&
+    check(!git_commit_paths(repo, {}, {}, "empty", "", false, result) &&
         git_error_text(result).find("no changes added") != std::string::npos,
         "empty selection fails with git's reason (from stdout)");
 }
@@ -547,7 +601,7 @@ static void test_amend(const std::string& root)
     // Reword and add a file in the same amend
     write_file(repo + "\\extra.txt", "extra\n");
     GitResult result;
-    check(git_commit_paths(repo, { "extra.txt" }, "First", "Now spelled right.", true, result),
+    check(git_commit_paths(repo, { "extra.txt" }, {}, "First", "Now spelled right.", true, result),
         "amend with a file and a new message");
     std::vector<CommitInfo> commits;
     git_get_log(repo, commits);
@@ -556,7 +610,7 @@ static void test_amend(const std::string& root)
         result.output.find("extra.txt") != std::string::npos,
         "amend replaced the commit instead of adding one");
 
-    check(git_commit_paths(repo, {}, "First again", "", true, result),
+    check(git_commit_paths(repo, {}, {}, "First again", "", true, result),
         "amend with no files just rewords");
 
     std::string remote = root + "\\amend remote.git";
@@ -666,6 +720,7 @@ int main()
     test_branches_and_log(root);
     test_ahead_behind(root);
     test_sync(root);
+    test_partial_commit(root);
     test_conflict(root);
     test_commit_paths(root);
     test_diff(root);

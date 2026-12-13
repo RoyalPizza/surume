@@ -94,9 +94,10 @@ bool git_commit(const std::string& repo_path, const std::string& summary,
 // then commit. Staging done outside Surume is replaced. Paths are literal, not globs; include
 // both sides of a rename. Returns false on failure; result holds the failing command's output.
 // With is_amend, the last commit is replaced instead (paths may then be empty to reword it).
+// patches (from git_build_partial_patch) add parts of other files on top of paths.
 bool git_commit_paths(const std::string& repo_path, const std::vector<std::string>& paths,
-    const std::string& summary, const std::string& description, bool is_amend,
-    GitResult& result);
+    const std::vector<std::string>& patches, const std::string& summary,
+    const std::string& description, bool is_amend, GitResult& result);
 
 // Read the last commit's full message, and whether that commit is already on a remote-tracking
 // branch (amending it would rewrite published history). Returns false if there is no commit.
@@ -154,6 +155,14 @@ bool git_get_diff(const std::string& repo_path, const FileStatus& file, std::str
 // in columns, counting a tab as 4.
 void git_parse_diff_lines(const std::string& diff, std::vector<DiffLine>& lines,
     int& max_columns);
+
+// Build a patch for git apply --cached from one file's diff (as split by git_parse_diff_lines),
+// keeping only the selected changes: excluded added lines are dropped, excluded removed lines
+// become context, and hunks with no selected change are left out. is_excluded has an entry
+// per line; only added and removed lines are read. Hunk counts are left for git apply
+// --recount. Returns false when no change is selected.
+bool git_build_partial_patch(const std::string& diff, const std::vector<DiffLine>& lines,
+    const std::vector<char>& is_excluded, std::string& patch);
 
 // Read branch, branches, status and log into snapshot. Returns false if the status query
 // fails (the repository is unusable); lists are left empty for any other query that fails.

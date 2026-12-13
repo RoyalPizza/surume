@@ -35,6 +35,10 @@ constexpr float COMMIT_INFO_FRACTION = 0.35f; // share of the History pane for c
 constexpr size_t LARGE_DIFF_BYTES = 4 * 1024 * 1024; // placeholder above this
 constexpr float BYTES_PER_MEGABYTE = 1024.0f * 1024.0f;
 constexpr float DIFF_BACKGROUND_OVERSCAN = 8000.0f; // reaches past horizontal scroll
+constexpr float LINE_PICK_INSET = 0.15f;    // gutter checkbox: margin, of the row height
+constexpr float LINE_PICK_ROUNDING = 0.5f;  // of the theme's frame rounding
+constexpr float LINE_PICK_MARK_PAD = 0.15f; // check mark inside the box
+constexpr float LINE_PICK_MIXED_PAD = 0.3f; // mixed-state square inside the box
 
 // Title row
 constexpr float TITLE_EXTRA_PADDING_Y = 3.0f; // above and below the menus, so the row is as
@@ -1507,10 +1511,14 @@ static void render_file_row(AppState& state, int index, const FileRowLayout& lay
 {
     const FileStatus& file = state.repo.files[index];
 
+    // Mixed when only some of its lines are ticked; clicking it then ticks the whole file
     bool ticked = is_ticked(state, file);
+    bool is_partial = state.line_selections.count(file.path) != 0;
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, is_partial);
     if (ImGui::Checkbox("##tick", &ticked))
     {
-        if (ticked)
+        state.line_selections.erase(file.path);
+        if (ticked || is_partial)
         {
             state.unticked_paths.erase(file.path);
         }
@@ -1519,6 +1527,7 @@ static void render_file_row(AppState& state, int index, const FileRowLayout& lay
             state.unticked_paths[file.path] = true;
         }
     }
+    ImGui::PopItemFlag();
 
     FileBadge badge = file_badge(file);
     ImGui::SameLine(layout.badge_x);
@@ -1575,6 +1584,7 @@ static void render_tick_all(AppState& state)
         for (int index : visible_files)
         {
             const std::string& path = state.repo.files[index].path;
+            state.line_selections.erase(path);
             if (is_all)
             {
                 state.unticked_paths.erase(path);
@@ -2025,22 +2035,41 @@ static void render_left_column(AppState& state)
 // Right content
 // -------------------------------------------------------------------------
 
-static void render_diff_line(const char* start, const char* end, DiffLineKind kind,
-    float line_height, float window_x, float window_width)
+// The full-width tint behind an added or removed line, drawn before anything on the row.
+static void render_diff_background(DiffLineKind kind, float line_height, float window_x,
+    float window_width)
 {
-    float y = ImGui::GetCursorScreenPos().y;
-    ImVec4 text_color = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     ImU32 background = 0;
+    if (kind == DiffLineKind::ADDED)
+    {
+        background = theme_colors().diff_added_background;
+    }
+    else if (kind == DiffLineKind::REMOVED)
+    {
+        background = theme_colors().diff_removed_background;
+    }
+    if (background == 0)
+    {
+        return;
+    }
 
+    float y = ImGui::GetCursorScreenPos().y;
+    ImVec2 top_left = ImVec2(window_x, y);
+    ImVec2 bottom_right = ImVec2(window_x + window_width + DIFF_BACKGROUND_OVERSCAN,
+        y + line_height);
+    ImGui::GetWindowDrawList()->AddRectFilled(top_left, bottom_right, background);
+}
+
+static void render_diff_line(const char* start, const char* end, DiffLineKind kind)
+{
+    ImVec4 text_color = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     switch (kind)
     {
         case DiffLineKind::ADDED:
             text_color = theme_colors().diff_added_text;
-            background = theme_colors().diff_added_background;
             break;
         case DiffLineKind::REMOVED:
             text_color = theme_colors().diff_removed_text;
-            background = theme_colors().diff_removed_background;
             break;
         case DiffLineKind::HUNK:
             text_color = theme_colors().diff_hunk_text;
@@ -2052,26 +2081,197 @@ static void render_diff_line(const char* start, const char* end, DiffLineKind ki
             break;
     }
 
-    if (background != 0)
-    {
-        ImVec2 top_left = ImVec2(window_x, y);
-        ImVec2 bottom_right = ImVec2(window_x + window_width + DIFF_BACKGROUND_OVERSCAN,
-            y + line_height);
-        ImGui::GetWindowDrawList()->AddRectFilled(top_left, bottom_right, background);
-    }
-
     ImGui::PushStyleColor(ImGuiCol_Text, text_color);
     ImGui::TextUnformatted(start, end);
     ImGui::PopStyleColor();
 }
 
+static bool is_change_line(const DiffLine& line)
+{
+    return line.kind == DiffLineKind::ADDED || line.kind == DiffLineKind::REMOVED;
+}
+
+// Lines can be picked in the Changes tab for a file changed in place: not for new, deleted,
+// renamed, binary or conflicted files, whose patches can't be cut up.
+static bool can_pick_lines(const AppState& state, const DiffView& view)
+{
+    const FileStatus* selected = nullptr;
+    for (const FileStatus& file : state.repo.files)
+    {
+        if (file.path == state.selected_file_path)
+        {
+            selected = &file;
+        }
+    }
+    if (selected == nullptr || selected->is_conflicted || !selected->old_path.empty() ||
+        (selected->index_status == '?' && selected->worktree_status == '?'))
+    {
+        return false;
+    }
+
+    constexpr const char* WHOLE_FILE_HEADERS[] = { "new file", "deleted file", "rename ",
+        "similarity", "copy ", "Binary files" };
+    bool has_change = false;
+    for (const DiffLine& line : view.lines)
+    {
+        has_change = has_change || is_change_line(line);
+        if (line.kind != DiffLineKind::HEADER)
+        {
+            continue;
+        }
+        for (const char* header : WHOLE_FILE_HEADERS)
+        {
+            if (view.text.compare(line.start, strlen(header), header) == 0)
+            {
+                return false;
+            }
+        }
+    }
+    return has_change;
+}
+
+// Whether a change line goes into the commit: the file's tick, unless lines were picked.
+static bool is_line_included(const AppState& state, const DiffView& view, int index)
+{
+    auto selection = state.line_selections.find(state.selected_file_path);
+    if (selection == state.line_selections.end() || selection->second.diff_text != view.text)
+    {
+        return state.unticked_paths.count(state.selected_file_path) == 0;
+    }
+    const std::vector<char>& excluded = selection->second.is_excluded;
+    return index >= (int)excluded.size() || excluded[index] == 0;
+}
+
+// Include or leave out the change lines in [begin, end). A file with every change included
+// goes back to plainly ticked, and one with none to unticked.
+static void set_lines_included(AppState& state, const DiffView& view, int begin, int end,
+    bool is_included)
+{
+    const std::string& path = state.selected_file_path;
+    LineSelection& selection = state.line_selections[path];
+    if (selection.diff_text != view.text)
+    {
+        bool is_file_ticked = state.unticked_paths.count(path) == 0;
+        selection.diff_text = view.text;
+        selection.is_excluded.assign(view.lines.size(), is_file_ticked ? 0 : 1);
+    }
+    for (int i = begin; i < end; ++i)
+    {
+        selection.is_excluded[i] = is_included ? 0 : 1;
+    }
+
+    int changes = 0;
+    int excluded = 0;
+    for (int i = 0; i < (int)view.lines.size(); ++i)
+    {
+        if (is_change_line(view.lines[i]))
+        {
+            ++changes;
+            excluded += selection.is_excluded[i] != 0 ? 1 : 0;
+        }
+    }
+    if (excluded == changes)
+    {
+        state.line_selections.erase(path);
+        state.unticked_paths[path] = true;
+        return;
+    }
+    state.unticked_paths.erase(path);
+    if (excluded == 0)
+    {
+        state.line_selections.erase(path);
+    }
+}
+
+// The checkbox in the gutter of a change line (that line) or a hunk header (all its lines),
+// drawn small enough to fit a text row. Other lines get the same blank space.
+static void render_line_pick(AppState& state, const DiffView& view, int index, float size)
+{
+    const DiffLine& line = view.lines[index];
+    if (!is_change_line(line) && line.kind != DiffLineKind::HUNK)
+    {
+        ImGui::Dummy(ImVec2(size, size));
+        return;
+    }
+
+    // A hunk covers the lines up to the next hunk or file header
+    int begin = index;
+    int end = index + 1;
+    if (line.kind == DiffLineKind::HUNK)
+    {
+        begin = index + 1;
+        end = begin;
+        while (end < (int)view.lines.size() && view.lines[end].kind != DiffLineKind::HUNK &&
+            view.lines[end].kind != DiffLineKind::HEADER)
+        {
+            ++end;
+        }
+    }
+    int changes = 0;
+    int included = 0;
+    for (int i = begin; i < end; ++i)
+    {
+        if (is_change_line(view.lines[i]))
+        {
+            ++changes;
+            included += is_line_included(state, view, i) ? 1 : 0;
+        }
+    }
+    if (changes == 0)
+    {
+        ImGui::Dummy(ImVec2(size, size));
+        return;
+    }
+
+    ImGui::PushID(index);
+    ImVec2 position = ImGui::GetCursorScreenPos();
+    bool is_clicked = ImGui::InvisibleButton("##pick", ImVec2(size, size));
+    ImGui::PopID();
+    bool is_hovered = ImGui::IsItemHovered();
+    if (is_hovered)
+    {
+        ImGui::SetTooltip(line.kind == DiffLineKind::HUNK ? "Include this hunk" :
+            "Include this line");
+    }
+
+    float inset = std::floor(size * LINE_PICK_INSET);
+    ImVec2 box_min = ImVec2(position.x + inset, position.y + inset);
+    ImVec2 box_max = ImVec2(position.x + size - inset, position.y + size - inset);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    float rounding = ImGui::GetStyle().FrameRounding * LINE_PICK_ROUNDING;
+    draw->AddRectFilled(box_min, box_max,
+        ImGui::GetColorU32(is_hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), rounding);
+    draw->AddRect(box_min, box_max, ImGui::GetColorU32(ImGuiCol_Border), rounding);
+    float box = box_max.x - box_min.x;
+    if (included == changes)
+    {
+        float pad = std::floor(box * LINE_PICK_MARK_PAD);
+        ImGui::RenderCheckMark(draw, ImVec2(box_min.x + pad, box_min.y + pad),
+            ImGui::GetColorU32(ImGuiCol_CheckMark), box - pad * 2.0f);
+    }
+    else if (included > 0)
+    {
+        float pad = std::floor(box * LINE_PICK_MIXED_PAD);
+        draw->AddRectFilled(ImVec2(box_min.x + pad, box_min.y + pad),
+            ImVec2(box_max.x - pad, box_max.y - pad), ImGui::GetColorU32(ImGuiCol_CheckMark));
+    }
+
+    if (is_clicked)
+    {
+        set_lines_included(state, view, begin, end, included != changes);
+    }
+}
+
 // Only the visible lines are drawn; the content width comes from the widest line so the
 // horizontal scroll range covers lines that aren't drawn.
-static void render_diff(const DiffView& view, const char* id)
+// With pick_state, change lines and hunks get checkboxes for a partial commit.
+static void render_diff(const DiffView& view, const char* id, AppState* pick_state)
 {
     ImGui::PushFont(mono_font(), 0.0f);
     float char_width = ImGui::CalcTextSize("M").x;
-    ImGui::SetNextWindowContentSize(ImVec2(view.max_columns * char_width, 0.0f));
+    float line_height = ImGui::GetTextLineHeightWithSpacing();
+    float gutter = pick_state != nullptr ? line_height + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+    ImGui::SetNextWindowContentSize(ImVec2(gutter + view.max_columns * char_width, 0.0f));
     ImGui::BeginChild(id, ImGui::GetContentRegionAvail(), false,
         ImGuiWindowFlags_HorizontalScrollbar);
 
@@ -2083,7 +2283,6 @@ static void render_diff(const DiffView& view, const char* id)
         return;
     }
 
-    float line_height = ImGui::GetTextLineHeightWithSpacing();
     float window_x = ImGui::GetWindowPos().x;
     float window_width = ImGui::GetWindowSize().x;
     const char* text = view.text.c_str();
@@ -2096,8 +2295,13 @@ static void render_diff(const DiffView& view, const char* id)
         {
             const DiffLine& line = view.lines[i];
             const char* start = text + line.start;
-            render_diff_line(start, start + line.length, line.kind, line_height, window_x,
-                window_width);
+            render_diff_background(line.kind, line_height, window_x, window_width);
+            if (pick_state != nullptr)
+            {
+                render_line_pick(*pick_state, view, i, line_height);
+                ImGui::SameLine(gutter);
+            }
+            render_diff_line(start, start + line.length, line.kind);
         }
     }
 
@@ -2162,7 +2366,9 @@ static bool is_binary_diff(const std::string& diff)
 }
 
 // Show the diff, or a placeholder for binary files and diffs over the size limit.
-static void render_diff_or_placeholder(DiffView& view, ImVec2 available, const char* id)
+// With pick_state, lines can be picked for a partial commit (see render_diff).
+static void render_diff_or_placeholder(DiffView& view, ImVec2 available, const char* id,
+    AppState* pick_state)
 {
     float hint_y = available.y * EMPTY_HINT_Y_FRACTION;
     if (is_binary_diff(view.text))
@@ -2184,7 +2390,7 @@ static void render_diff_or_placeholder(DiffView& view, ImVec2 available, const c
         }
         return;
     }
-    render_diff(view, id);
+    render_diff(view, id, pick_state);
 }
 
 // Commit header, changed files, and the selected file's diff for the History tab.
@@ -2237,7 +2443,7 @@ static void render_commit_pane(AppState& state, ImVec2 available)
             ImGui::GetCursorPosY() + diff_area.y * EMPTY_HINT_Y_FRACTION);
         return;
     }
-    render_diff_or_placeholder(state.commit_diff, diff_area, "##commitdiff");
+    render_diff_or_placeholder(state.commit_diff, diff_area, "##commitdiff", nullptr);
 }
 
 // Restore / Discard buttons over the stash's diff.
@@ -2259,7 +2465,7 @@ static void render_stash_pane(AppState& state)
     ImGui::TextDisabled("Stashed changes");
     ImGui::Separator();
     render_diff_or_placeholder(state.stash_diff, ImGui::GetContentRegionAvail(),
-        "##stashdiff");
+        "##stashdiff", nullptr);
 }
 
 static void render_right_content(AppState& state)
@@ -2293,7 +2499,8 @@ static void render_right_content(AppState& state)
     }
     else
     {
-        render_diff_or_placeholder(state.diff, available, "##diffview");
+        AppState* pick_state = can_pick_lines(state, state.diff) ? &state : nullptr;
+        render_diff_or_placeholder(state.diff, available, "##diffview", pick_state);
     }
 
     if (!state.status_message.empty())

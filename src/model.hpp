@@ -188,6 +188,14 @@ struct TitleBar
     float button_width = 0.0f;
 };
 
+// The changed lines left out of a partially ticked file, made on one version of its diff: a
+// different diff (the file changed again) drops it.
+struct LineSelection
+{
+    std::string diff_text;
+    std::vector<char> is_excluded; // one per diff line; only added and removed lines count
+};
+
 struct AppState
 {
     // Active repository (written by main.cpp when an open-repository job succeeds)
@@ -201,6 +209,7 @@ struct AppState
 
     // Next commit (written by the GUI; cleared on repository switch)
     std::unordered_map<std::string, bool> unticked_paths; // files left out; new files start ticked
+    std::unordered_map<std::string, LineSelection> line_selections; // partially ticked files
     char commit_summary[COMMIT_SUMMARY_SIZE] = {};
     char commit_description[COMMIT_DESCRIPTION_SIZE] = {};
     bool is_amend = false;               // the next commit replaces the last one
