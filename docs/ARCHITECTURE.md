@@ -60,12 +60,12 @@ apply JobResult to AppState
 Design:
 
 - **Threads and locks are Win32 primitives** (`CreateThread`, `SRWLOCK`, `CONDITION_VARIABLE`). The standard allows neither `std::thread` nor `std::mutex`.
-- **A job is plain data:** an `enum class JobKind` (`REFRESH`, `LOAD_DIFF`, `COMMIT`, `CHECKOUT_BRANCH`, `DISCARD`, `STASH`, ...; `FETCH`, `PULL`, `PUSH` arrive with F2), the repository path, and kind-specific inputs (paths, message, patch). The worker dispatches with a `switch` on the kind.
+- **A job is plain data:** an `enum class JobKind` (`REFRESH`, `LOAD_DIFF`, `COMMIT`, `CHECKOUT_BRANCH`, `DISCARD`, `STASH`, `FETCH`, `PULL`, `PUSH`, `PUBLISH`, ...), the repository path, and kind-specific inputs (paths, message, patch). The worker dispatches with a `switch` on the kind.
 - **A result is plain data:** the job kind, a success flag, the parsed output (a status snapshot, a diff, a log), and Git's error text. The UI thread applies results; the worker never touches `AppState`.
 - **Stale results are dropped.** Each job carries the repository path and a generation number. If the user switched repositories or a newer refresh was queued, older results are ignored.
 - **Refreshes coalesce.** Queuing a refresh while one is waiting replaces it instead of adding another.
 - **Mutations are exclusive.** While a mutating job (commit, checkout, pull, push, stash, discard) runs, the GUI disables other mutating actions and shows what is running. Read-only views stay usable.
-- **Network jobs can be cancelled** (planned, F2). Cancelling terminates the running `git` process. Only local jobs keep a timeout; fetch, pull, and push run until done or cancelled. Today every command, local or not, has the fixed 15-second timeout in `git_run` and nothing can be cancelled.
+- **Network jobs can be cancelled.** They go through `git_run_network`: no timeout, and the process runs in a job object, so `jobs_cancel_network` (the Cancel button, and `jobs_stop` at exit) ends git and every helper it started. Local commands keep the 15-second timeout of `git_run`.
 - **Every mutation ends with a refresh** of status, branches, and log.
 
 ## Application State
@@ -86,7 +86,9 @@ Every command goes through `git_run`:
 - `CreateProcessW` with UTF-8 to UTF-16 conversion; output is kept as UTF-8.
 - `-c core.quotepath=false` on every command so paths stay readable UTF-8.
 - Captured stdout, stderr, and exit code in a `GitResult`.
-- Planned: timeout per job kind instead of the fixed 15 seconds; cancellation; redacting credentials from URLs in logs.
+- The executable is `git` from `PATH` unless Settings name one (`git_set_executable`, applied on the worker by a `FIND_GIT` job).
+- `GIT_TERMINAL_PROMPT=0` is set at startup, so git never waits on a terminal prompt nobody can see.
+- Planned: redacting credentials from URLs in logs.
 
 Repository validation uses `git rev-parse --show-toplevel`; the chosen folder must equal the returned top level after normalization. Users open repository roots only.
 
@@ -104,11 +106,8 @@ Current:
 - Discard: `git restore --source=HEAD --staged --worktree` for tracked paths, `git rm --cached` plus deleting from disk for new files
 - Stash: `git stash push --include-untracked`, `git stash list`, `git stash show -p`, `git stash pop`, `git stash drop`
 - History details: `git show -s --format=...`, `git show --name-status -z -M`, `git show <commit> -- <path>`
-
-Planned:
-
-- Partial commits (F15): `git apply --cached` with a patch of the selected lines.
-- Sync (F2): `git fetch`, `git pull`, `git push`, `git push -u <remote> <branch>`, `git remote`.
+- Partial commits: `git apply --cached --recount` with a patch of the selected lines, after the ticked whole files are added
+- Sync: `git remote`, `git fetch <remote>`, `git pull` (`--no-rebase` unless `pull.rebase` is set), `git push <remote> HEAD:refs/heads/<upstream branch>`, `git push -u <remote> <branch>` to publish
 
 ## Partial Commits
 
@@ -116,9 +115,9 @@ For a partially ticked file, Surume builds a patch from that file's diff against
 
 - Selected `+` lines stay; unselected `+` lines are dropped.
 - Selected `-` lines stay; unselected `-` lines become context lines.
-- Hunk headers are recounted to match.
+- Hunks with nothing selected are left out; `git apply --recount` recounts the hunk headers.
 
-The patch is applied to the freshly reset index with `git apply --cached`. The working tree is never touched.
+The patch is applied to the freshly reset index with `git apply --cached`. The working tree is never touched. Only files changed in place can be split: new, deleted, renamed, binary and conflicted files stay whole-file. A selection is tied to the diff text it was made on and is dropped when that diff changes or `HEAD` moves.
 
 ## Rendering
 
@@ -143,7 +142,7 @@ Two TOML files in `%APPDATA%\Surume`:
 - `settings.toml`: `left_column_width`, `git_path`, `default_open_dir`, `auto_fetch_enabled`, `auto_fetch_interval_min`, `theme` (a theme key such as `matsuri`; unknown keys fall back to Matsuri).
 - `repositories.toml`: `repos` (recent list) and `active` (last active repository).
 
-Files are opened with wide-character APIs so non-ASCII user folders work, and settings save as soon as they change. `git_path` and `default_open_dir` are saved but not used yet (F11).
+Files are opened with wide-character APIs so non-ASCII user folders work, and settings save as soon as they change. `git_path` picks the git executable and `default_open_dir` the open dialog's starting folder.
 
 ## Build Layout
 
@@ -157,7 +156,7 @@ Files are opened with wide-character APIs so non-ASCII user folders work, and se
 `build.bat test` builds `bin\surume_tests.exe` from `src\tests\` plus the non-GUI modules (`git`, `persistence`, `log`) and runs it. It returns non-zero if any check fails.
 
 - The tests create throwaway repositories under `%TEMP%\surume tests ë日\` (non-ASCII and spaces on purpose) and delete the folder afterwards.
-- Covered (78 checks): repository root validation, command-line quoting and UTF-8 round trips through commit messages, status parsing (renames, non-ASCII and quoted names, conflicts, ahead/behind), diffs of untracked files, branch and log parsing, branch create/switch/delete, commit selection, amend, discard, stash, commit details, and settings persistence (including theme) in a non-ASCII folder.
-- Add a test with every new Git feature: partial-commit patches, sync.
+- Covered (98 checks): sync (publish, push, fetch, pull against a local bare repository, picking the remote, cancel), partial-commit patches, repository root validation, command-line quoting and UTF-8 round trips through commit messages, status parsing (renames, non-ASCII and quoted names, conflicts, ahead/behind), diffs of untracked files, branch and log parsing, branch create/switch/delete, commit selection, amend, discard, stash, commit details, and settings persistence (including theme) in a non-ASCII folder.
+- Add a test with every new Git feature.
 - Debug builds take `--screenshot <file.bmp> [--theme <key>] [--select <changed file>]`: draw 90 frames, save the last one from the back buffer, and quit. It works while the PC is locked, when screen capture only sees a blank window.
 - Manual QA against repositories with: a clean tree, untracked files, deleted and renamed files, merge conflicts, detached `HEAD`, no remote, ahead/behind state, and a very large change set.

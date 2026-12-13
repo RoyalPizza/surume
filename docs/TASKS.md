@@ -16,17 +16,12 @@ Each task has a permanent ID: a group letter and a number, like `G3`. New tasks 
 
 ## Next
 
-Handoff notes (2026-10-17). Every bug and improvement is done. Left for v1, in suggested order:
-
-1. **F2 Sync** (fetch / pull / push / publish). Needs cancellable network jobs with no fixed timeout: add a cancel flag and a Win32 job object to `git_run` so cancelling kills git and its helpers. Set `GIT_TERMINAL_PROMPT=0` at startup so git never waits on a hidden terminal prompt. `RepoSnapshot::head` already has upstream and ahead/behind; the snapshot also needs the remote list (`git remote`).
-2. **F4 Auto-fetch** on top of F2: a timer in the main loop, with the `wait_for_events` timeout set to the next fetch.
-3. **F15 Partial commits**: line and hunk checkboxes in the Changes diff. The patch-building plan is in `ARCHITECTURE.md`; `DiffView::lines` already classifies every line.
-4. **F11** Git path and default folder settings; **F9** remove from the recent list and health warnings; the rest of **F13** (see the task).
+Status (2026-12-13): every Features: v1 task, bug and improvement is done. What's left before the release is hands-on testing with a mouse and a real remote (see below); after it, Features: later.
 
 Working notes:
 
-- `build.bat test` runs 78 checks against throwaway repos. Add a test with each Git feature.
-- Things only a real mouse can test, never exercised yet: the file right-click menu (discard, copy path, show in Explorer), the discard and stash confirmations, the "Switch Branch" stash prompt, and the amend checkbox flow.
+- `build.bat test` runs 98 checks against throwaway repos (sync uses a local bare repository as the remote). Add a test with each Git feature.
+- Things only a real mouse can test, never exercised yet: the title row (drag, double-click, resize from the top, snap layouts on maximize, the window buttons), line and hunk checkboxes and the mixed file checkbox, the sync button against a real remote with credentials (and Cancel during a push), the publish remote picker, removing a recent repository, the branch and commit right-click menus, Ctrl+Enter from the message box, the file right-click menu, the discard and stash confirmations, the "Switch Branch" stash prompt, and the amend checkbox flow.
 - `bin\surume.exe --screenshot out.bmp --theme washi` (debug build) saves what the app draws, even with the PC locked.
 - Python edits to C++ containing backslashes break when passed through a bash heredoc. Write the script to a file first.
 
@@ -60,20 +55,20 @@ Working notes:
 ## Features: v1
 
 - [x] F1 **Checkbox commit selection.** A checkbox per file plus tick-all; new changes ticked by default; ticks kept per path across refreshes; already-staged files load ticked. Commit resets the index, stages the ticked files, then commits. See DESIGN.md, Review and Commit Changes.
-- [ ] F2 Sync button: fetch, pull, push, publish branch. Includes what F12 left out: cancellable network jobs and no fixed timeout (today `git_run` kills every command after 15 s). The header already has a placeholder "Fetch origin" button that only logs.
+- [x] F2 **Sync button.** Fetch, pull, push or publish, picked from the branch state (pull first when ahead and behind); Cancel while it runs. Network commands run in a job object with no timeout, so cancelling ends credential helpers too; `GIT_TERMINAL_PROMPT=0`. Also in the Repository menu. With several remotes and no origin, publish asks which remote.
 - [x] F3 Ahead/behind counts. Switch status to `git status --porcelain=v2 -z --branch` to get status, upstream and ahead/behind in one process launch.
-- [ ] F4 Auto-fetch (settings exist but are unused).
+- [x] F4 Auto-fetch on the configured interval; the main loop's wait wakes for it, and failures stay in the log.
 - [x] F5 Repo refresh when the window regains focus, and on F5. The file list is stale until the app runs a Git action.
 - [x] F6 History: commit details and changed files.
 - [x] F7 Changed-file path filter.
 - [x] F8 Branch state markers (local / remote / tracking all render the same).
-- [ ] F9 Remove a repository from the recent list; repository health warnings.
+- [x] F9 Remove a repository from the recent list (x button or right-click); repositories whose folder is gone or no longer a repository are marked unavailable.
 - [x] F10 Binary and large-file diff placeholders.
-- [ ] F11 Settings that take effect: Git executable path, default open directory.
+- [x] F11 Settings that take effect: the Git executable path (re-checked when changed), the open dialog's starting folder.
 - [x] F12 **Background jobs.** One Win32 worker thread with a job queue, per ARCHITECTURE.md: plain-data jobs and results, stale results dropped by generation, coalesced refreshes, exclusive mutations. (Cancellable network jobs without a fixed timeout moved to F2; there are no network jobs yet.) Includes splitting `AppState` by writer (snapshot, selection, view, requests, settings) and moving the GUI's direct Git calls into jobs (absorbs I6).
-- [ ] F13 Keyboard shortcuts and context menus. Done so far: F5 refresh, Ctrl+1/Ctrl+2 tabs, Up/Down in the file and commit lists, and the file right-click menu. Left: Ctrl+Enter commit, Ctrl+O open, Ctrl+Shift+N new branch, a sync shortcut, branch and commit context menus, and shortcut hints in the menus.
+- [x] F13 Keyboard shortcuts and context menus: F5, Ctrl+1/2, Up/Down, Ctrl+Enter commit, Ctrl+O open, Ctrl+Shift+N new branch, Ctrl+Shift+T fetch, Ctrl+Shift+P pull, Ctrl+P push, hints in the menus; right-click menus on files, branches (switch, delete, copy name) and commits (copy SHA, subject).
 - [x] F14 Tests: Git output parsing against a throwaway repo.
-- [ ] F15 **Partial commits.** Line and hunk checkboxes in the diff gutter; the file checkbox shows a mixed state. Commit builds a patch from the selected lines and applies it with `git apply --cached`.
+- [x] F15 **Partial commits.** Line and hunk checkboxes in the diff gutter for files changed in place; the file checkbox shows a mixed state. Commit builds a patch from the selected lines and applies it with `git apply --cached --recount`. New, deleted, renamed, binary and conflicted files stay whole-file.
 - [x] F16 **Discard changes.** Context menu on a file or selection, and "Discard all changes..." in the Repository menu. Confirms first; untracked files are deleted.
 - [x] F17 **Stash.** "Stash all changes" (including untracked) in the Branch menu; a "Stashed changes" row in the Changes list with Restore and Discard; offer to stash when switching branches with changes.
 - [x] F18 **Amend last commit.** Checkbox in the commit footer that loads the last message and commits with `--amend`; warns when the commit is already pushed.

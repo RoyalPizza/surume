@@ -25,23 +25,23 @@ As of 2026-12-13. Task IDs refer to `TASKS.md`.
 | --- | --- |
 | Window, high-DPI, system fonts, menu row, fixed layout with splitter | Done |
 | Open repository, repo-root validation, recent list, restore last repo | Done |
-| Remove a repository from the recent list, health warnings | Not started (F9) |
+| Remove a repository from the recent list, unavailable-repository marks | Done |
 | Missing-Git error state | Done |
 | All Git work on a background worker; redraw only on change | Done |
 | Refresh on window focus and F5 | Done |
 | Changed files with checkboxes, status badges, conflicted state, filter | Done |
-| Partial commits (line and hunk checkboxes) | Not started (F15) |
+| Partial commits (line and hunk checkboxes) | Done |
 | Commit selected files, amend, discard, stash | Done |
 | Diff against HEAD with clipping; binary and large-diff placeholders | Done |
 | Branch picker with markers; create, switch (stash prompt), delete | Done |
 | Ahead/behind counts | Done |
-| Sync button, auto-fetch | Not started (F2, F4); the header shows a placeholder "Fetch origin" button that does nothing, and the auto-fetch settings are saved but unused |
+| Sync button (fetch, pull, push, publish, cancel), auto-fetch | Done |
 | History list, commit details, per-file commit diffs | Done |
 | Settings window | Done |
-| Settings that take effect (Git path, default folder) | Not started (F11): saved, not used |
+| Settings that take effect (Git path, default folder) | Done |
 | Themes from dev-standards: Matsuri (default), Graphite, Daylight, Washi | Done (F24) |
 | Plain-language errors with a details toggle | Not started (F26) |
-| Keyboard shortcuts, context menus | Partial (F13) |
+| Keyboard shortcuts, context menus | Done |
 
 ## Product Goals
 
@@ -145,7 +145,7 @@ Remote selection:
 - If there is no `origin` and several remotes exist, ask which one to publish to; never guess.
 - With no remotes, sync is disabled with a clear no-remote state.
 
-Network operations show progress, can be cancelled, and have no fixed timeout.
+Network operations show what is running next to the button (which becomes Cancel), can be cancelled, and have no fixed timeout.
 
 **Conflicts (minimum).** Full conflict handling (mark resolved, continue, abort) comes later. In the first version, when a pull or stash restore leaves conflicts, conflicted files show a distinct badge and the app explains that the merge must be finished in an editor or the terminal.
 
