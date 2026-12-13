@@ -91,6 +91,9 @@ struct CommitDetails
     std::vector<FileStatus> files;
 };
 
+constexpr int AUTO_FETCH_MIN_MINUTES = 1;
+constexpr int AUTO_FETCH_MAX_MINUTES = 120;
+
 struct AppSettings
 {
     std::string git_path;
@@ -110,6 +113,9 @@ struct DiffView
     std::vector<DiffLine> lines;
     int max_columns = 0;             // widest line, for the horizontal scroll range
     bool is_large_confirmed = false; // user chose to show a diff over the size limit
+    bool is_binary = false;          // "Binary files ... differ" and no hunks
+    bool is_whole_file = false;      // new, deleted, renamed, copied or binary: no line picking
+    bool has_changes = false;        // any added or removed line
 };
 
 // A multi-step Git operation that stopped half way (usually on conflicts) and waits to be

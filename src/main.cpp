@@ -18,6 +18,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -43,7 +44,8 @@ constexpr INT_PTR SHELL_EXECUTE_SUCCESS_MIN = 32; // ShellExecute returns > 32 o
 constexpr const wchar_t* WINDOW_CLASS_NAME = L"SurumeWnd";
 constexpr int TERMINAL_ARGS_SIZE = MAX_PATH * 2;
 constexpr WORD APP_ICON_ID = 1; // ICON resource in surume.rc
-constexpr DWORD OCCLUDED_SLEEP_MILLISECONDS = 10;
+constexpr DWORD OCCLUDED_POLL_MILLISECONDS = 250; // how often a hidden window checks again
+constexpr DWORD DEVICE_RETRY_MILLISECONDS = 500;  // between attempts to recreate a lost GPU device
 constexpr int ACTIVE_FRAMES = 3;                  // frames drawn after an event, so UI settles
 constexpr DWORD CURSOR_BLINK_MILLISECONDS = 400; // redraw rate while a text field is focused
 constexpr DWORD HOVER_POLL_MILLISECONDS = 100;   // redraw rate while hovering, for tooltips
@@ -85,14 +87,21 @@ struct Window
     Theme theme = DEFAULT_THEME;
     std::string theme_setting;             // the settings key behind theme, to spot changes
     bool has_pending_theme_change = false; // the theme setting changed
+    bool is_device_lost = false; // the GPU was reset or removed: recreate D3D before drawing
 };
 
-#ifdef SURUME_DEBUG
-// Debug builds take --screenshot <file.bmp> [--theme <key>] [--select <path>]: draw this many
-// frames (so the repository loads and the UI settles), save the last one, and quit. --select
-// opens that changed file's diff once the repository has loaded. Works while the PC is
-// locked, when screen capture only sees a blank window.
+#ifdef SURUME_TOOLS
+// Debug and profile builds take --screenshot <file.bmp> [--theme <key>] [--select <path>]:
+// draw this many frames (so the repository loads and the UI settles), save the last one, and
+// quit. --select opens that changed file's diff once the repository has loaded. Works while
+// the PC is locked, when screen capture only sees a blank window.
+// --profile <report.txt> waits for the repository (and the --select diff) to load, times the
+// CPU work of PROFILE_FRAMES frames, writes startup and load times, frame times and memory to
+// the report, and quits.
 constexpr int SCREENSHOT_FRAMES = 90;
+constexpr int PROFILE_FRAMES = 240;
+constexpr double PROFILE_TIMEOUT_MS = 120000.0; // report whatever was reached by then
+constexpr double BYTES_PER_MB = 1024.0 * 1024.0;
 constexpr WORD BMP_SIGNATURE = 0x4D42; // "BM"
 constexpr WORD BMP_BITS_PER_PIXEL = 32;
 
@@ -101,14 +110,36 @@ struct DebugOptions
     std::string screenshot_path; // empty: run normally
     std::string theme;           // empty: the theme from settings
     std::string select_path;     // empty: no file selected
+    std::string profile_path;    // empty: no profiling
 };
+
+// What --profile measured, in milliseconds since WinMain started unless noted
+struct Profile
+{
+    LARGE_INTEGER start = {};
+    LARGE_INTEGER frequency = {};
+    double first_frame = 0.0;
+    double repo_loaded = 0.0;
+    double diff_loaded = 0.0;
+    bool is_diff_wanted = false;
+    std::vector<double> frame_times; // CPU time of gui_render and render, per frame
+    double private_at_start = 0.0;   // MB of private memory at these points
+    double private_after_window = 0.0;
+    double private_after_first_frame = 0.0;
+};
+
+constexpr int PROFILE_LINE_SIZE = 96;
+static std::vector<std::string> profile_job_lines; // every finished job, for --profile
 #endif
 
-// A font file read once and shared by every font that uses it (the atlas doesn't own it)
+// A font file mapped into memory once and shared by every font that uses it (the atlas
+// doesn't own it). Mapped rather than read: only the pages the rasterizer touches take
+// memory, and they're shared with every other program using the same font.
 struct FontFile
 {
     const wchar_t* name = nullptr;
-    std::vector<char> data; // empty if the file is missing
+    const void* data = nullptr; // nullptr if the file is missing
+    size_t size = 0;
 };
 
 // Single window; window_proc needs to reach it
@@ -125,7 +156,7 @@ static int auto_fetch_generation = -1;
 // Indexed by ThemeFont: the UI font each theme uses
 static ImFont* theme_fonts[THEME_FONT_COUNT] = {};
 
-// Alive until the atlas is destroyed in window_shutdown
+// Mapped until the atlas is destroyed in window_shutdown
 static FontFile segoe_file = { .name = UI_FONT_FILE };
 static FontFile mono_file = { .name = MONO_FONT_FILE };
 static FontFile japanese_file = { .name = JAPANESE_FONT_FILE };
@@ -239,7 +270,9 @@ static LRESULT WINAPI window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(hwnd));
             LONG width = (LONG)(title.menus_end + WINDOW_BUTTON_COUNT * title.button_width) +
                 (frame.right - frame.left);
-            LONG height = (LONG)(MIN_WINDOW_HEIGHT * main_window.dpi_scale);
+            float scale = main_window.pending_dpi_scale != 0.0f ? main_window.pending_dpi_scale :
+                main_window.dpi_scale;
+            LONG height = (LONG)(MIN_WINDOW_HEIGHT * scale);
             info->ptMinTrackSize.x = std::max(info->ptMinTrackSize.x, width);
             info->ptMinTrackSize.y = std::max(info->ptMinTrackSize.y, height);
             return 0;
@@ -256,21 +289,21 @@ static LRESULT WINAPI window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
 
         case WM_DPICHANGED:
         {
-            // Move to the size Windows suggests for the new DPI; rescale on the next frame
+            // Rescale the title row's layout first: SetWindowPos sends WM_GETMINMAXINFO, and
+            // hit tests use it until the next frame lays the row out again
             const RECT* suggested = (const RECT*)lparam;
             main_window.pending_dpi_scale = HIWORD(wparam) / BASE_DPI;
-            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
-                suggested->right - suggested->left, suggested->bottom - suggested->top,
-                SWP_NOZORDER | SWP_NOACTIVATE);
-
-            // Until the next frame lays the title row out again, hit tests use it rescaled
             TitleBar& title = main_window.title_bar;
             float ratio = main_window.pending_dpi_scale / main_window.dpi_scale;
             title.height *= ratio;
             title.menus_end *= ratio;
             title.button_width *= ratio;
-            title.buttons_start = (float)(suggested->right - suggested->left) -
-                WINDOW_BUTTON_COUNT * title.button_width;
+            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                suggested->right - suggested->left, suggested->bottom - suggested->top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT client;
+            GetClientRect(hwnd, &client);
+            title.buttons_start = (float)client.right - WINDOW_BUTTON_COUNT * title.button_width;
             return 0;
         }
 
@@ -565,9 +598,12 @@ static bool create_device(Window& window)
     description.OutputWindow = window.hwnd;
     description.SampleDesc = { 1, 0 };
     description.Windowed = TRUE;
-    description.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    // Flip model: the compositor uses our buffers directly. Measured on an Intel GPU, the old
+    // blit model costs about 8 MB more, and flip presents with less copying.
+    description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
-    UINT flags = 0;
+    // Every Direct3D call is made on the UI thread
+    UINT flags = D3D11_CREATE_DEVICE_SINGLETHREADED;
 #ifdef SURUME_DEBUG
     flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
@@ -616,8 +652,8 @@ static void destroy_render_target(Window& window)
     }
 }
 
-// Read a font from the Windows fonts folder into file.data. Returns false if it's missing.
-static bool read_font_file(FontFile& file)
+// Map a font from the Windows fonts folder into file. Returns false if it's missing.
+static bool map_font_file(FontFile& file)
 {
     wchar_t path[MAX_PATH] = {};
     UINT len = GetWindowsDirectoryW(path, MAX_PATH);
@@ -628,37 +664,51 @@ static bool read_font_file(FontFile& file)
     wcscat_s(path, MAX_PATH, L"\\Fonts\\");
     wcscat_s(path, MAX_PATH, file.name);
 
-    FILE* handle = nullptr;
-    if (_wfopen_s(&handle, path, L"rb") != 0 || handle == nullptr)
+    HANDLE handle = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
     {
         LOG_WARN("font not found: %ls", file.name);
         return false;
     }
-
-    fseek(handle, 0, SEEK_END);
-    long size = ftell(handle);
-    fseek(handle, 0, SEEK_SET);
-    bool is_read = size > 0;
-    if (is_read)
+    LARGE_INTEGER size = {};
+    HANDLE mapping = nullptr;
+    if (GetFileSizeEx(handle, &size) && size.QuadPart > 0)
     {
-        file.data.resize((size_t)size);
-        is_read = fread(file.data.data(), 1, (size_t)size, handle) == (size_t)size;
+        mapping = CreateFileMappingW(handle, nullptr, PAGE_READONLY, 0, 0, nullptr);
     }
-    fclose(handle);
-
-    if (!is_read)
+    if (mapping != nullptr)
     {
-        LOG_WARN("font could not be read: %ls", file.name);
-        file.data.clear();
+        file.data = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(mapping); // the view keeps the mapping alive
     }
-    return is_read;
+    CloseHandle(handle);
+
+    if (file.data == nullptr)
+    {
+        LOG_WARN("font could not be mapped: %ls", file.name);
+        return false;
+    }
+    file.size = (size_t)size.QuadPart;
+    return true;
 }
 
-// Add a font from a file read by read_font_file, or merge it into the last font added.
+// Unmap a font after the ImGui context (and with it the atlas) is destroyed.
+static void unmap_font_file(FontFile& file)
+{
+    if (file.data != nullptr)
+    {
+        UnmapViewOfFile(file.data);
+        file.data = nullptr;
+        file.size = 0;
+    }
+}
+
+// Add a font from a file mapped by map_font_file, or merge it into the last font added.
 // Returns nullptr if the file is missing.
 static ImFont* add_font(const FontFile& file, int face, const ImWchar* excluded, bool is_merged)
 {
-    if (file.data.empty())
+    if (file.data == nullptr)
     {
         return nullptr;
     }
@@ -668,8 +718,8 @@ static ImFont* add_font(const FontFile& file, int face, const ImWchar* excluded,
     config.FontNo = (ImU32)face;
     config.GlyphExcludeRanges = excluded;
     config.MergeMode = is_merged;
-    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)file.data.data(),
-        (int)file.data.size(), UI_FONT_SIZE, &config);
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)file.data, (int)file.size,
+        UI_FONT_SIZE, &config);
 }
 
 // Fonts[0] Segoe UI and Fonts[1] the monospace font the GUI uses for diffs, each with Yu
@@ -677,10 +727,10 @@ static ImFont* add_font(const FontFile& file, int face, const ImWchar* excluded,
 // Gothic merged in. Falls back to ImGui's built-in font, and Segoe UI for the textbook font.
 static void load_fonts()
 {
-    read_font_file(segoe_file);
-    read_font_file(mono_file);
-    read_font_file(japanese_file);
-    read_font_file(textbook_file);
+    map_font_file(segoe_file);
+    map_font_file(mono_file);
+    map_font_file(japanese_file);
+    map_font_file(textbook_file);
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
 
     ImFont* segoe = add_font(segoe_file, 0, nullptr, false);
@@ -754,7 +804,7 @@ static bool window_init(Window& window, const wchar_t* title)
     window_class.hIcon = LoadIconW(window_class.hInstance, MAKEINTRESOURCEW(APP_ICON_ID));
     window_class.hIconSm = (HICON)LoadImageW(window_class.hInstance,
         MAKEINTRESOURCEW(APP_ICON_ID), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
-        GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+        GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED);
     window_class.lpszClassName = WINDOW_CLASS_NAME;
     if (!RegisterClassExW(&window_class))
     {
@@ -774,6 +824,17 @@ static bool window_init(Window& window, const wchar_t* title)
     {
         LOG_ERROR("CreateWindowExW failed: %u", (unsigned)GetLastError());
         return false;
+    }
+
+    // CW_USEDEFAULT may open on another monitor than the primary one: take its scale
+    float window_scale = (float)GetDpiForWindow(window.hwnd) / BASE_DPI;
+    if (window_scale != window.dpi_scale)
+    {
+        window.dpi_scale = window_scale;
+        window.width = (int)(INITIAL_WIDTH * window.dpi_scale);
+        window.height = (int)(INITIAL_HEIGHT * window.dpi_scale);
+        SetWindowPos(window.hwnd, nullptr, 0, 0, window.width, window.height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     if (!create_device(window) || !create_render_target(window))
@@ -846,6 +907,11 @@ static void handle_theme_change(Window& window)
     LOG_INFO("theme changed to %s", theme_name(window.theme));
 }
 
+static bool is_device_loss(HRESULT hr)
+{
+    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET;
+}
+
 static void handle_resize(Window& window)
 {
     if (!window.has_pending_resize)
@@ -865,6 +931,8 @@ static void handle_resize(Window& window)
     if (FAILED(hr))
     {
         LOG_ERROR("ResizeBuffers failed: HRESULT 0x%08X", (unsigned)hr);
+        window.is_device_lost = is_device_loss(hr);
+        return;
     }
     create_render_target(window);
 }
@@ -880,6 +948,10 @@ static void begin_frame()
 static void render(Window& window)
 {
     ImGui::Render();
+    if (window.render_target_view == nullptr)
+    {
+        return; // the device is being recreated
+    }
 
     window.device_context->OMSetRenderTargets(1, &window.render_target_view, nullptr);
     const ImVec4& clear = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
@@ -892,10 +964,50 @@ static void present(Window& window)
 {
     HRESULT hr = window.swap_chain->Present(1, 0);
     window.is_occluded = hr == DXGI_STATUS_OCCLUDED;
+    window.is_device_lost = is_device_loss(hr);
     if (FAILED(hr))
     {
         LOG_ERROR("Present failed: HRESULT 0x%08X", (unsigned)hr);
     }
+}
+
+// After a driver update or GPU reset: a new device, swap chain and render target, and the
+// ImGui renderer and icon on top of them (ImGui recreates its font textures by itself).
+// Returns false if the GPU isn't back yet; the loop tries again.
+static bool recreate_device(Window& window)
+{
+    LOG_WARN("recreating the Direct3D device");
+    ImGui_ImplDX11_Shutdown();
+    if (window.icon_texture != nullptr)
+    {
+        window.icon_texture->Release();
+        window.icon_texture = nullptr;
+    }
+    destroy_render_target(window);
+    if (window.swap_chain != nullptr)
+    {
+        window.swap_chain->Release();
+        window.swap_chain = nullptr;
+    }
+    if (window.device_context != nullptr)
+    {
+        window.device_context->Release();
+        window.device_context = nullptr;
+    }
+    if (window.device != nullptr)
+    {
+        window.device->Release();
+        window.device = nullptr;
+    }
+
+    if (!create_device(window) || !create_render_target(window) ||
+        !ImGui_ImplDX11_Init(window.device, window.device_context))
+    {
+        return false;
+    }
+    create_icon_texture(window);
+    window.is_device_lost = false;
+    return true;
 }
 
 // While minimized, Present returns immediately instead of waiting for vsync, so the loop
@@ -908,8 +1020,7 @@ static bool is_still_occluded(Window& window)
     }
     if (window.swap_chain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
     {
-        Sleep(OCCLUDED_SLEEP_MILLISECONDS);
-        return true;
+        return true; // wait_for_events checks again after OCCLUDED_POLL_MILLISECONDS
     }
     window.is_occluded = false;
     return false;
@@ -920,6 +1031,10 @@ static void window_shutdown(Window& window)
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
+    unmap_font_file(segoe_file);
+    unmap_font_file(mono_file);
+    unmap_font_file(japanese_file);
+    unmap_font_file(textbook_file);
 
     if (window.icon_texture != nullptr)
     {
@@ -1072,8 +1187,24 @@ static void open_in_terminal(HWND parent, const std::string& path)
     std::vector<wchar_t> wide_path = to_wide(path);
 
     // Prefer Windows Terminal, fall back to cmd.exe
+    // A trailing backslash would escape the closing quote ("D:\"): double it. wt splits
+    // commands at ';': escape those.
+    std::string folder = path;
+    if (!folder.empty() && folder.back() == '\\')
+    {
+        folder += '\\';
+    }
+    std::string escaped;
+    for (char c : folder)
+    {
+        if (c == ';')
+        {
+            escaped += '\\';
+        }
+        escaped += c;
+    }
     wchar_t terminal_args[TERMINAL_ARGS_SIZE] = {};
-    swprintf_s(terminal_args, L"-d \"%s\"", wide_path.data());
+    swprintf_s(terminal_args, L"-d \"%s\"", to_wide(escaped).data());
     HINSTANCE result = ShellExecuteW(parent, L"open", L"wt.exe", terminal_args, nullptr,
         SW_SHOWDEFAULT);
     if ((INT_PTR)result > SHELL_EXECUTE_SUCCESS_MIN)
@@ -1103,25 +1234,15 @@ static std::string get_app_data_dir()
 // App
 // -------------------------------------------------------------------------
 
-// Look at each recent repository on disk: a missing folder, or a folder that is no longer a
-// Git repository, gets a problem the repository picker shows. Cheap: one or two attribute
-// reads per repository.
+// Have the worker look at each recent repository on disk (see JobKind::CHECK_RECENT). The
+// marks shown until then follow the list as it changes.
 static void check_recent_repos(AppState& state)
 {
-    state.recent_repo_problems.assign(state.recent_repos.size(), "");
-    for (size_t i = 0; i < state.recent_repos.size(); ++i)
-    {
-        const std::string& repo = state.recent_repos[i];
-        DWORD folder = GetFileAttributesW(to_wide(repo).data());
-        if (folder == INVALID_FILE_ATTRIBUTES || (folder & FILE_ATTRIBUTE_DIRECTORY) == 0)
-        {
-            state.recent_repo_problems[i] = "The folder no longer exists.";
-        }
-        else if (GetFileAttributesW(to_wide(repo + "\\.git").data()) == INVALID_FILE_ATTRIBUTES)
-        {
-            state.recent_repo_problems[i] = "The folder is no longer a Git repository.";
-        }
-    }
+    state.recent_repo_problems.resize(state.recent_repos.size());
+    Job job;
+    job.kind = JobKind::CHECK_RECENT;
+    job.paths = state.recent_repos;
+    jobs_push(job);
 }
 
 static Job make_job(const AppState& state, JobKind kind)
@@ -1188,11 +1309,39 @@ static void clear_diff(DiffView& view)
     view = {};
 }
 
+// Load a diff for drawing: split into lines, and the checks the GUI would otherwise repeat
+// on every frame over the whole text.
 static void set_diff(DiffView& view, const std::string& text)
 {
     view = {};
     view.text = text;
     git_parse_diff_lines(view.text, view.lines, view.max_columns);
+
+    // Git prints "Binary files a/x and b/x differ" instead of hunks for binary changes
+    bool has_binary_line = text.rfind("Binary files ", 0) == 0 ||
+        text.find("\nBinary files ") != std::string::npos;
+    view.is_binary = has_binary_line && text.find("\n@@") == std::string::npos;
+
+    // Whole-file changes can't be cut into lines (see git_build_partial_patch)
+    constexpr const char* WHOLE_FILE_HEADERS[] = { "new file", "deleted file", "rename ",
+        "similarity", "copy ", "Binary files" };
+    view.is_whole_file = view.is_binary;
+    for (const DiffLine& line : view.lines)
+    {
+        bool is_change = line.kind == DiffLineKind::ADDED || line.kind == DiffLineKind::REMOVED;
+        view.has_changes = view.has_changes || is_change;
+        if (line.kind != DiffLineKind::HEADER)
+        {
+            continue;
+        }
+        for (const char* header : WHOLE_FILE_HEADERS)
+        {
+            if (view.text.compare(line.start, strlen(header), header) == 0)
+            {
+                view.is_whole_file = true;
+            }
+        }
+    }
 }
 
 static void clear_history_selection(AppState& state)
@@ -1257,8 +1406,14 @@ static void keep_stash_selection(AppState& state)
     {
         return;
     }
+    // stash@{N} names a position: keep the selection only while it is still the stash the
+    // pane offers (the current branch's newest), or Restore could pop a different one
     for (const StashInfo& stash : state.repo.stashes)
     {
+        if (stash.branch != state.repo.head.name)
+        {
+            continue;
+        }
         if (stash.ref == state.selected_stash_ref)
         {
             Job job = make_job(state, JobKind::LOAD_STASH_DIFF);
@@ -1266,6 +1421,7 @@ static void keep_stash_selection(AppState& state)
             jobs_push(job);
             return;
         }
+        break;
     }
     state.selected_stash_ref.clear();
     clear_diff(state.stash_diff);
@@ -1282,6 +1438,17 @@ static void apply_snapshot(AppState& state, const RepoSnapshot& snapshot)
     }
     state.repo = snapshot;
     prune_unticked(state);
+
+    // Files with picked lines that aren't on screen: reload their diffs to catch edits
+    for (const FileStatus& file : state.repo.files)
+    {
+        if (file.path != state.selected_file_path && state.line_selections.count(file.path) != 0)
+        {
+            Job job = make_job(state, JobKind::LOAD_DIFF);
+            job.file = file;
+            jobs_push(job);
+        }
+    }
     keep_stash_selection(state);
     if (state.selected_file_path.empty())
     {
@@ -1304,13 +1471,27 @@ static void apply_open_repo(AppState& state, const JobResult& result)
 {
     const std::string& root = result.repo_path;
     size_t slash = root.find_last_of("\\/");
+    if (root == state.active_repo)
+    {
+        // The same repository again: just a fresh snapshot, so results in flight still count
+        apply_snapshot(state, result.snapshot);
+        return;
+    }
     state.active_repo = root;
     state.active_repo_name = slash != std::string::npos ? root.substr(slash + 1) : root;
     ++state.repo_generation;
-    state.recent_repos.erase(
-        std::remove(state.recent_repos.begin(), state.recent_repos.end(), root),
-        state.recent_repos.end());
+    auto old_position = std::find(state.recent_repos.begin(), state.recent_repos.end(), root);
+    if (old_position != state.recent_repos.end())
+    {
+        size_t index = old_position - state.recent_repos.begin();
+        state.recent_repos.erase(old_position);
+        if (index < state.recent_repo_problems.size())
+        {
+            state.recent_repo_problems.erase(state.recent_repo_problems.begin() + index);
+        }
+    }
     state.recent_repos.insert(state.recent_repos.begin(), root);
+    state.recent_repo_problems.insert(state.recent_repo_problems.begin(), "");
     check_recent_repos(state);
     state.selected_file_path.clear();
     clear_diff(state.diff);
@@ -1376,6 +1557,8 @@ static const char* failure_prefix(JobKind kind)
             return "Could not abort: ";
         case JobKind::CLONE:
             return "Clone failed: ";
+        case JobKind::CHECK_RECENT:
+            return "";
         case JobKind::FIND_GIT:
         case JobKind::OPEN_REPO:
         case JobKind::REFRESH:
@@ -1393,6 +1576,8 @@ static void apply_result(AppState& state, const JobResult& result)
     switch (result.kind)
     {
         case JobKind::FIND_GIT:
+        {
+            bool was_missing = state.is_git_checked && !state.is_git_found;
             state.is_git_checked = true;
             state.is_git_found = result.is_success;
             state.git_executable = result.git_executable;
@@ -1400,8 +1585,21 @@ static void apply_result(AppState& state, const JobResult& result)
             {
                 state.status_message = result.error;
                 state.status_details.clear();
+                return;
+            }
+            if (was_missing)
+            {
+                // Git works now (a new path in Settings): drop the error, reopen the repository
+                state.status_message.clear();
+                state.status_details.clear();
+                if (!state.restore_repo.empty() && state.active_repo.empty())
+                {
+                    queue_open_repo(state, state.restore_repo,
+                        "Last repository is no longer available.");
+                }
             }
             return;
+        }
 
         case JobKind::OPEN_REPO:
             if (result.is_success)
@@ -1418,6 +1616,13 @@ static void apply_result(AppState& state, const JobResult& result)
             }
             // Without git every open fails; keep the message that says so, and keep
             // remembering the repository for the next launch
+            return;
+
+        case JobKind::CHECK_RECENT:
+            if (result.paths == state.recent_repos)
+            {
+                state.recent_repo_problems = result.problems;
+            }
             return;
 
         case JobKind::CLONE:
@@ -1473,15 +1678,16 @@ static void apply_result(AppState& state, const JobResult& result)
 
     if (result.kind == JobKind::LOAD_DIFF)
     {
+        // Picked lines belong to one version of the diff: a file that changed since loses them
+        auto selection = state.line_selections.find(result.diff_path);
+        if (selection != state.line_selections.end() && result.is_success &&
+            selection->second.diff_text != result.diff)
+        {
+            state.line_selections.erase(selection);
+        }
         if (result.diff_path == state.selected_file_path)
         {
             set_diff(state.diff, result.is_success ? result.diff : "");
-            auto selection = state.line_selections.find(result.diff_path);
-            if (selection != state.line_selections.end() &&
-                selection->second.diff_text != state.diff.text)
-            {
-                state.line_selections.erase(selection); // the file changed since
-            }
         }
         return;
     }
@@ -1541,10 +1747,14 @@ static void apply_result(AppState& state, const JobResult& result)
         state.status_details.clear();
         return;
     }
-    if (result.is_automatic && !result.is_success)
+    if (result.is_automatic)
     {
-        // A background fetch that fails (offline, no credentials) isn't worth interrupting for
-        LOG_WARN("automatic fetch failed: %s", result.error.c_str());
+        // A background fetch only updates the counts: it neither reports a failure (offline,
+        // no credentials) nor clears a message the user hasn't read
+        if (!result.is_success)
+        {
+            LOG_WARN("automatic fetch failed: %s", result.error.c_str());
+        }
         return;
     }
 
@@ -1574,6 +1784,11 @@ static void apply_results(AppState& state)
     JobResult result;
     while (jobs_pop_result(result))
     {
+#ifdef SURUME_TOOLS
+        char line[PROFILE_LINE_SIZE];
+        snprintf(line, sizeof(line), "job %-28s %8.1f ms\n", result.label, result.duration_ms);
+        profile_job_lines.push_back(line);
+#endif
         apply_result(state, result);
     }
 
@@ -1868,15 +2083,26 @@ static void handle_request(AppState& state, const Request& request, Window& wind
         }
 
         case RequestKind::REMOVE_RECENT_REPO:
-            state.recent_repos.erase(std::remove(state.recent_repos.begin(),
-                state.recent_repos.end(), request.text), state.recent_repos.end());
-            check_recent_repos(state);
+        {
+            auto position = std::find(state.recent_repos.begin(), state.recent_repos.end(),
+                request.text);
+            if (position == state.recent_repos.end())
+            {
+                break;
+            }
+            size_t index = position - state.recent_repos.begin();
+            state.recent_repos.erase(position);
+            if (index < state.recent_repo_problems.size())
+            {
+                state.recent_repo_problems.erase(state.recent_repo_problems.begin() + index);
+            }
             if (!persistence_save(state, app_data_dir))
             {
                 state.status_message = "Could not save the recent list to " + app_data_dir;
                 state.status_details.clear();
             }
             break;
+        }
 
         case RequestKind::EXIT:
             window.is_quit_requested = true;
@@ -1935,7 +2161,11 @@ static void wait_for_events(int& active_frames)
         ULONGLONG now = GetTickCount64();
         timeout = now >= next_auto_fetch_tick ? 0 : (DWORD)(next_auto_fetch_tick - now);
     }
-    if (active_frames > 0)
+    if (main_window.is_occluded)
+    {
+        timeout = std::min(timeout, OCCLUDED_POLL_MILLISECONDS);
+    }
+    else if (active_frames > 0)
     {
         timeout = 0;
     }
@@ -1949,7 +2179,8 @@ static void wait_for_events(int& active_frames)
     }
 
     HANDLE wake = (HANDLE)jobs_wake_event();
-    DWORD wait = MsgWaitForMultipleObjects(1, &wake, FALSE, timeout, QS_ALLINPUT);
+    DWORD wait = MsgWaitForMultipleObjectsEx(1, &wake, timeout, QS_ALLINPUT,
+        MWMO_INPUTAVAILABLE);
     if (wait == WAIT_OBJECT_0 || wait == WAIT_OBJECT_0 + 1)
     {
         active_frames = ACTIVE_FRAMES;
@@ -1968,7 +2199,7 @@ static void handle_requests(AppState& state, Window& window, const std::string& 
     }
 }
 
-#ifdef SURUME_DEBUG
+#ifdef SURUME_TOOLS
 // Read --screenshot and --theme from the command line. Unknown arguments are ignored.
 static void parse_debug_options(DebugOptions& options)
 {
@@ -1992,6 +2223,10 @@ static void parse_debug_options(DebugOptions& options)
         else if (wcscmp(args[i], L"--select") == 0)
         {
             options.select_path = to_utf8(args[i + 1]);
+        }
+        else if (wcscmp(args[i], L"--profile") == 0)
+        {
+            options.profile_path = to_utf8(args[i + 1]);
         }
     }
     LocalFree(args);
@@ -2082,11 +2317,89 @@ static bool save_screenshot(const Window& window, const std::string& path)
 }
 #endif
 
+#ifdef SURUME_TOOLS
+static double private_megabytes()
+{
+    PROCESS_MEMORY_COUNTERS_EX memory = {};
+    memory.cb = sizeof(memory);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&memory,
+        sizeof(memory));
+    return (double)memory.PrivateUsage / BYTES_PER_MB;
+}
+
+static double profile_now(const Profile& profile)
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (double)(now.QuadPart - profile.start.QuadPart) * 1000.0 /
+        (double)profile.frequency.QuadPart;
+}
+
+// Write the --profile report. Returns false if the file can't be written.
+static bool write_profile(const Profile& profile, const AppState& state,
+    const std::string& path)
+{
+    std::vector<double> sorted = profile.frame_times;
+    std::sort(sorted.begin(), sorted.end());
+    double total = 0.0;
+    for (double time : sorted)
+    {
+        total += time;
+    }
+    size_t count = sorted.size();
+    double average = count > 0 ? total / (double)count : 0.0;
+    double median = count > 0 ? sorted[count / 2] : 0.0;
+    double p99 = count > 0 ? sorted[std::min(count - 1, count * 99 / 100)] : 0.0;
+    double worst = count > 0 ? sorted.back() : 0.0;
+
+    PROCESS_MEMORY_COUNTERS_EX memory = {};
+    memory.cb = sizeof(memory);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&memory,
+        sizeof(memory));
+
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, to_wide(path).data(), L"w") != 0 || file == nullptr)
+    {
+        return false;
+    }
+    fprintf(file, "repository        %s\n", state.active_repo.c_str());
+    fprintf(file, "changed files     %d\n", (int)state.repo.files.size());
+    fprintf(file, "branches          %d\n", (int)state.repo.branches.size());
+    fprintf(file, "commits listed    %d\n", (int)state.repo.commits.size());
+    fprintf(file, "diff lines        %d (%.1f MB)\n", (int)state.diff.lines.size(),
+        (double)state.diff.text.size() / BYTES_PER_MB);
+    fprintf(file, "first frame       %.1f ms\n", profile.first_frame);
+    fprintf(file, "repository loaded %.1f ms\n", profile.repo_loaded);
+    fprintf(file, "diff loaded       %.1f ms\n", profile.diff_loaded);
+    fprintf(file, "frames timed      %d\n", (int)count);
+    fprintf(file, "frame cpu avg     %.3f ms\n", average);
+    fprintf(file, "frame cpu median  %.3f ms\n", median);
+    fprintf(file, "frame cpu p99     %.3f ms\n", p99);
+    fprintf(file, "frame cpu worst   %.3f ms\n", worst);
+    fprintf(file, "peak working set  %.1f MB\n", (double)memory.PeakWorkingSetSize / BYTES_PER_MB);
+    fprintf(file, "working set now   %.1f MB\n", (double)memory.WorkingSetSize / BYTES_PER_MB);
+    fprintf(file, "private bytes     %.1f MB\n", (double)memory.PrivateUsage / BYTES_PER_MB);
+    fprintf(file, "private at start  %.1f MB\n", profile.private_at_start);
+    fprintf(file, "after window      %.1f MB\n", profile.private_after_window);
+    fprintf(file, "after first frame %.1f MB\n", profile.private_after_first_frame);
+    for (const std::string& line : profile_job_lines)
+    {
+        fputs(line.c_str(), file);
+    }
+    fclose(file);
+    return true;
+}
+#endif
+
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
+#ifdef SURUME_TOOLS
+    Profile profile;
+    QueryPerformanceFrequency(&profile.frequency);
+    QueryPerformanceCounter(&profile.start);
+    profile.private_at_start = private_megabytes();
+#endif
     ImGui_ImplWin32_EnableDpiAwareness();
-    // Git and its helpers inherit this: never wait on a terminal prompt nobody can see
-    SetEnvironmentVariableW(L"GIT_TERMINAL_PROMPT", L"0");
     std::string app_data_dir = get_app_data_dir();
     log_init(app_data_dir);
     LOG_INFO("=== Surume starting === app data '%s'", app_data_dir.c_str());
@@ -2095,7 +2408,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     persistence_load(state, app_data_dir);
     main_window.theme = theme_from_settings(state.settings);
     main_window.theme_setting = state.settings.theme;
-#ifdef SURUME_DEBUG
+#ifdef SURUME_TOOLS
     DebugOptions debug_options;
     parse_debug_options(debug_options);
     if (!debug_options.theme.empty() && !theme_from_key(debug_options.theme, main_window.theme))
@@ -2103,6 +2416,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         LOG_WARN("--theme: unknown theme '%s'", debug_options.theme.c_str());
     }
     bool is_screenshot_run = !debug_options.screenshot_path.empty();
+    bool is_profile_run = !debug_options.profile_path.empty();
+    profile.is_diff_wanted = !debug_options.select_path.empty();
 #endif
     if (!window_init(main_window, L"Surume"))
     {
@@ -2110,6 +2425,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         log_shutdown();
         return 1;
     }
+#ifdef SURUME_TOOLS
+    profile.private_after_window = private_megabytes();
+#endif
     if (!jobs_start())
     {
         LOG_ERROR("jobs_start failed, aborting");
@@ -2125,8 +2443,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     int active_frames = ACTIVE_FRAMES;
     while (true)
     {
-#ifdef SURUME_DEBUG
-        if (is_screenshot_run)
+#ifdef SURUME_TOOLS
+        if (is_screenshot_run || is_profile_run)
         {
             active_frames = ACTIVE_FRAMES; // keep drawing, even while occluded
             main_window.is_occluded = false;
@@ -2140,6 +2458,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         }
         if (is_still_occluded(main_window))
         {
+            active_frames = 0; // nothing to draw: sleep until input or the next poll
             continue;
         }
 
@@ -2152,7 +2471,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         }
         apply_results(state);
         handle_auto_fetch(state);
-#ifdef SURUME_DEBUG
+#ifdef SURUME_TOOLS
         if (!debug_options.select_path.empty() && !state.repo.files.empty())
         {
             state.selected_file_path = debug_options.select_path;
@@ -2163,15 +2482,58 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         handle_dpi_change(main_window);
         handle_theme_change(main_window);
         handle_resize(main_window);
+        if (main_window.is_device_lost && !recreate_device(main_window))
+        {
+            Sleep(DEVICE_RETRY_MILLISECONDS); // the GPU isn't back yet
+            continue;
+        }
         begin_frame();
         state.title_bar.icon_texture = main_window.icon_texture;
         state.title_bar.is_maximized = IsZoomed(main_window.hwnd) != 0;
         state.title_bar.hovered = main_window.hovered_button;
+#ifdef SURUME_TOOLS
+        double frame_start = profile_now(profile);
+#endif
         gui_render(state);
         main_window.title_bar = state.title_bar;
         render(main_window);
-#ifdef SURUME_DEBUG
-        if (is_screenshot_run && frame_count + 1 >= SCREENSHOT_FRAMES)
+#ifdef SURUME_TOOLS
+        if (is_profile_run)
+        {
+            double now = profile_now(profile);
+            if (profile.first_frame == 0.0)
+            {
+                profile.first_frame = now;
+                profile.private_after_first_frame = private_megabytes();
+            }
+            if (profile.repo_loaded == 0.0 && !state.active_repo.empty())
+            {
+                profile.repo_loaded = now;
+            }
+            if (profile.diff_loaded == 0.0 && !state.diff.text.empty())
+            {
+                profile.diff_loaded = now;
+                state.diff.is_large_confirmed = true; // time drawing the diff, not the notice
+            }
+            bool is_loaded = profile.repo_loaded > 0.0 && !state.is_busy &&
+                (!profile.is_diff_wanted || profile.diff_loaded > 0.0);
+            if (is_loaded)
+            {
+                profile.frame_times.push_back(now - frame_start);
+            }
+            bool is_done = (int)profile.frame_times.size() >= PROFILE_FRAMES ||
+                now > PROFILE_TIMEOUT_MS;
+            if (is_done)
+            {
+                if (is_screenshot_run)
+                {
+                    save_screenshot(main_window, debug_options.screenshot_path);
+                }
+                write_profile(profile, state, debug_options.profile_path);
+                main_window.is_quit_requested = true;
+            }
+        }
+        else if (is_screenshot_run && frame_count + 1 >= SCREENSHOT_FRAMES)
         {
             save_screenshot(main_window, debug_options.screenshot_path);
             main_window.is_quit_requested = true;

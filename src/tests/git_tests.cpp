@@ -288,6 +288,8 @@ static void test_ahead_behind(const std::string& root)
     check(git_get_status(repo, branch, files) && branch.name.empty(), "detached HEAD has no name");
 }
 
+static bool file_exists(const std::string& path);
+
 // Fetch, pull, push and publish against a bare repository, and picking the remote.
 static void test_sync(const std::string& root)
 {
@@ -327,7 +329,7 @@ static void test_sync(const std::string& root)
     check(git_fetch(repo, "origin", result, &cancel), "fetch succeeds");
     git_load_snapshot(repo, snapshot);
     check(snapshot.head.behind == 1, "fetch shows the branch behind");
-    check(git_pull(repo, result, &cancel), "pull succeeds");
+    check(git_pull(repo, "origin", result, &cancel), "pull succeeds");
     git_load_snapshot(repo, snapshot);
     check(snapshot.head.behind == 0 && snapshot.commits.size() == 2, "pull brings the commit");
 
@@ -350,6 +352,9 @@ static void test_sync(const std::string& root)
     cancel = 1;
     check(!git_fetch(repo, "origin", result, &cancel) && result.is_cancelled,
         "a set cancel flag stops a fetch");
+    std::string cancelled_clone = root + "\\cancelled clone";
+    check(!git_clone(remote, cancelled_clone, result, &cancel) && !file_exists(cancelled_clone),
+        "a cancelled clone leaves no folder behind");
 }
 
 // Commit only some changed lines of a file; the rest stays in the working tree.
@@ -416,6 +421,90 @@ static void test_explain_error()
     check(git_explain_error("CONFLICT (content): Merge conflict in a.txt").find("conflicts") !=
         std::string::npos, "conflicts are explained");
     check(git_explain_error("fatal: something new").empty(), "unknown failures stay unexplained");
+}
+
+// Partial commits that used to go wrong: a kept old last line without a newline followed by
+// a kept addition, and diff settings (noprefix) that changed the patch's paths.
+static void test_partial_edge_cases(const std::string& root)
+{
+    std::string repo = create_repo(root, "partial edges");
+    make_directory(repo + "\\src");
+    write_file(repo + "\\src\\n.txt", "x\na");
+    run(repo, { "add", "-A" });
+    run(repo, { "commit", "-q", "-m", "base" });
+    run(repo, { "config", "diff.noprefix", "true" });
+    run(repo, { "config", "color.ui", "always" });
+
+    write_file(repo + "\\src\\n.txt", "x\nb");
+    std::vector<FileStatus> files;
+    git_get_status(repo, files);
+    const FileStatus* file = find_file(files, "src/n.txt");
+    std::string diff;
+    check(file != nullptr && git_get_diff(repo, *file, diff), "edges: diff loads");
+    check(diff.find("a/src/n.txt") != std::string::npos && diff.find("\x1b[") == std::string::npos,
+        "edges: diffs ignore diff.noprefix and colour settings");
+
+    // Keep "a" (untick "-a"), keep "+b": the file must become "x\na\nb", not "x\nab"
+    std::vector<DiffLine> lines;
+    int max_columns = 0;
+    git_parse_diff_lines(diff, lines, max_columns);
+    std::vector<char> excluded(lines.size(), 0);
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        if (diff.compare(lines[i].start, lines[i].length, "-a") == 0)
+        {
+            excluded[i] = 1;
+        }
+    }
+    std::string patch;
+    GitResult result;
+    check(git_build_partial_patch(diff, lines, excluded, patch) &&
+        git_commit_paths(repo, {}, { patch }, "keep a", "", false, result),
+        "edges: commit of a kept line without a newline succeeds");
+    GitResult shown;
+    git_run(repo, { "show", "HEAD:src/n.txt" }, shown);
+    check_equal(shown.output, "x\na\nb", "edges: the kept line isn't glued to the added one");
+}
+
+// Remote names with '/', and detached HEAD, in the branch list.
+static void test_branch_names(const std::string& root)
+{
+    std::string remote = root + "\\slash remote.git";
+    make_directory(remote);
+    run(remote, { "init", "-q", "--bare", "-b", "main" });
+    std::string repo = create_repo(root, "branch names");
+    commit_file(repo, "1\n", "one");
+    run(repo, { "remote", "add", "team/x", remote });
+    run(repo, { "push", "-q", "team/x", "main:feature/y" });
+    run(repo, { "fetch", "-q", "team/x" });
+
+    std::vector<BranchInfo> branches;
+    check(git_get_branches(repo, branches), "branch names: list succeeds");
+    const BranchInfo* remote_branch = nullptr;
+    for (const BranchInfo& branch : branches)
+    {
+        if (branch.location == BranchLocation::REMOTE)
+        {
+            remote_branch = &branch;
+        }
+    }
+    check(remote_branch != nullptr && remote_branch->name == "team/x/feature/y",
+        "branch names: a remote with '/' keeps its whole branch name");
+    GitResult result;
+    check(remote_branch != nullptr && git_checkout_branch(repo, remote_branch->name, true, result),
+        "branch names: switching to it succeeds");
+    std::string current;
+    check(git_get_current_branch(repo, current) && current == "feature/y",
+        "branch names: the local branch is named without the remote");
+
+    run(repo, { "switch", "-q", "--detach" });
+    check(git_get_branches(repo, branches), "branch names: list in detached HEAD succeeds");
+    bool has_detached_row = false;
+    for (const BranchInfo& branch : branches)
+    {
+        has_detached_row = has_detached_row || branch.name.find('(') != std::string::npos;
+    }
+    check(!has_detached_row, "branch names: detached HEAD is not listed as a branch");
 }
 
 static void test_conflict(const std::string& root)
@@ -739,6 +828,22 @@ static void test_persistence(const std::string& root)
     check(loaded.settings.editor_path == "C:\\Program Files\\Editor\\ed.exe" &&
         !loaded.settings.is_discard_confirmed && loaded.settings.is_stash_drop_confirmed,
         "editor and confirmation settings round-trip");
+
+    // A hand-edited 0 would fetch on every frame: clamped on load
+    write_file(directory + "settings.toml", "auto_fetch_interval_min = 0\n");
+    AppState clamped;
+    persistence_load(clamped, directory);
+    check(clamped.settings.auto_fetch_interval_minutes == AUTO_FETCH_MIN_MINUTES,
+        "an auto-fetch interval of 0 is clamped");
+
+    // A file that doesn't parse is kept before the next save writes defaults over it
+    write_file(directory + "settings.toml", "theme = = broken\n");
+    AppState broken;
+    persistence_load(broken, directory);
+    check(file_exists(directory + "settings.toml.bad"),
+        "an invalid settings file is kept as .bad");
+    check(persistence_save(broken, directory) && !file_exists(directory + "settings.toml.tmp"),
+        "saving replaces the file and leaves no temporary file");
 }
 
 int main()
@@ -764,6 +869,8 @@ int main()
     test_sync(root);
     test_explain_error();
     test_partial_commit(root);
+    test_partial_edge_cases(root);
+    test_branch_names(root);
     test_conflict(root);
     test_commit_paths(root);
     test_diff(root);

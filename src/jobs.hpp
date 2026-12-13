@@ -34,6 +34,7 @@ enum class JobKind
     CONTINUE_OPERATION, // continue the merge, rebase, cherry-pick or revert in progress
     ABORT_OPERATION, // abort it
     CLONE,           // text: URL, text2: folder to create; no repository
+    CHECK_RECENT,    // paths: recent repositories to look at on disk; no repository
 };
 
 struct Job
@@ -68,6 +69,10 @@ struct JobResult
     std::string git_executable; // for FIND_GIT
     bool is_cancelled = false;  // a network job stopped by jobs_cancel_network
     bool is_automatic = false;  // an automatic fetch
+    std::vector<std::string> paths;    // for CHECK_RECENT: the repositories checked
+    std::vector<std::string> problems; // for CHECK_RECENT: per path, empty or what's wrong
+    double duration_ms = 0.0;   // how long the worker spent on it
+    const char* label = "";    // what it was, for logs and profiles
 };
 
 // Start the worker thread. Returns false if the thread or its event couldn't be created.

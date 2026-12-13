@@ -17,6 +17,17 @@ These are the measurable form of the product's identity. Treat a regression agai
 - **Big repos and files:** a working tree with 10,000 changed files and a 100,000-line diff both scroll smoothly (only visible rows are drawn).
 - **Footprint:** one executable with no installer, runtime or bundled browser.
 
+Measured 2026-12-13 (`build.bat profile`, Intel UHD Graphics, worker-side job times):
+
+| Case | Open repository | Diff | Frame CPU (avg) | Private memory |
+| --- | --- | --- | --- | --- |
+| Surume itself | ~180 ms | - | 1.0 ms | 63 MB |
+| 10,000 changed files | ~220 ms | 40 ms | 2.2 ms | 64 MB |
+| 150,000-line diff (10.6 MB) | ~180 ms | 190 ms | 2.1 ms | 77 MB |
+| 20,000 commits, 2,000 branches | ~320 ms | - | 1.4 ms | 63 MB |
+
+First frame about 45 ms; idle CPU 0. Memory misses the 50 MB target: creating the Direct3D device alone costs about 37 MB of driver memory on this GPU, and ImGui's DX11 backend compiles its shaders at startup. Fonts are memory-mapped, so they cost only the pages used.
+
 ## Current Status
 
 As of 2026-12-13. Task IDs refer to `TASKS.md`.

@@ -59,8 +59,6 @@ constexpr float SETTINGS_WIDTH = 480.0f;
 constexpr float SETTINGS_LABEL_WIDTH = 160.0f;
 constexpr float AUTO_FETCH_INPUT_WIDTH = 60.0f;
 constexpr float THEME_COMBO_WIDTH = 120.0f;
-constexpr int AUTO_FETCH_MIN_MINUTES = 1;
-constexpr int AUTO_FETCH_MAX_MINUTES = 120;
 constexpr int AUTO_FETCH_STEP = 1;
 constexpr int AUTO_FETCH_FAST_STEP = 5;
 constexpr float BRANCH_MODAL_WIDTH = 380.0f;
@@ -90,7 +88,7 @@ constexpr ImGuiWindowFlags MAIN_WINDOW_FLAGS =
 // Single GUI instance: widget text and selections that live across frames
 static float ui_scale = 1.0f; // DPI scale for this frame, from the style
 static char new_branch_name[BRANCH_NAME_SIZE] = {};
-static int delete_branch_selection = -1;
+static std::string delete_branch_name; // selected in Delete Branch; empty: none
 static char settings_git_path[SETTINGS_PATH_SIZE] = {};
 static char settings_open_directory[SETTINGS_PATH_SIZE] = {};
 static char settings_editor_path[SETTINGS_PATH_SIZE] = {};
@@ -106,6 +104,8 @@ static BranchInfo pending_checkout;         // branch to switch to after the sta
 static bool is_switch_modal_requested = false;
 static bool is_publish_remote_popup_requested = false;
 static bool is_status_details_open = false;
+static int frame_ticked_count = 0;     // see count_files
+static int frame_conflicted_count = 0;
 static char clone_url[SETTINGS_PATH_SIZE] = {};
 static char clone_folder[SETTINGS_PATH_SIZE] = {}; // the folder the clone goes into
 static char clone_name[BRANCH_NAME_SIZE] = {};     // the new folder's name, from the URL
@@ -163,16 +163,28 @@ struct SyncPlan
     const char* reason = ""; // tooltip when disabled
 };
 
-static bool has_conflicts(const AppState& state)
+// A modal, menu or popup is open: keys belong to it, not to the lists and shortcuts behind.
+static bool is_any_popup_open()
 {
+    return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
+
+// Counted once per frame (count_files): with thousands of changed files, every pass over
+// the list adds up, and several widgets ask.
+static void count_files(const AppState& state)
+{
+    frame_ticked_count = 0;
+    frame_conflicted_count = 0;
     for (const FileStatus& file : state.repo.files)
     {
-        if (file.is_conflicted)
-        {
-            return true;
-        }
+        frame_ticked_count += state.unticked_paths.count(file.path) == 0 ? 1 : 0;
+        frame_conflicted_count += file.is_conflicted ? 1 : 0;
     }
-    return false;
+}
+
+static bool has_conflicts(const AppState&)
+{
+    return frame_conflicted_count > 0;
 }
 
 // Pull when behind (also when ahead too: the pull must come first), push when ahead, fetch
@@ -606,23 +618,10 @@ static void render_new_branch_modal(AppState& state)
     ImGui::EndPopup();
 }
 
-// Select name in the Delete Branch list (local branches but the current one, in list order).
-static void preselect_branch_to_delete(const AppState& state, const std::string& name)
+// Select name in the Delete Branch list.
+static void preselect_branch_to_delete(const std::string& name)
 {
-    int index = 0;
-    for (const BranchInfo& branch : state.repo.branches)
-    {
-        if (branch.is_current || branch.location == BranchLocation::REMOTE)
-        {
-            continue;
-        }
-        if (branch.name == name)
-        {
-            delete_branch_selection = index;
-            return;
-        }
-        ++index;
-    }
+    delete_branch_name = name;
 }
 
 static void delete_branch(AppState& state, const std::string& name)
@@ -664,9 +663,10 @@ static void render_delete_branch_modal(AppState& state)
         {
             for (int i = 0; i < (int)deletable.size(); ++i)
             {
-                if (ImGui::Selectable(deletable[i]->name.c_str(), delete_branch_selection == i))
+                const std::string& name = deletable[i]->name;
+                if (ImGui::Selectable(name.c_str(), delete_branch_name == name))
                 {
-                    delete_branch_selection = i;
+                    delete_branch_name = name;
                 }
             }
         }
@@ -679,13 +679,17 @@ static void render_delete_branch_modal(AppState& state)
     ImGui::Separator();
     ImGui::Spacing();
 
-    bool is_valid = delete_branch_selection >= 0 &&
-        delete_branch_selection < (int)deletable.size();
+    // By name: the list can change under the modal when a refresh lands
+    bool is_valid = false;
+    for (const BranchInfo* branch : deletable)
+    {
+        is_valid = is_valid || branch->name == delete_branch_name;
+    }
     ImGui::BeginDisabled(!is_valid);
     if (ImGui::Button("Delete", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
     {
-        delete_branch(state, deletable[delete_branch_selection]->name);
-        delete_branch_selection = -1;
+        delete_branch(state, delete_branch_name);
+        delete_branch_name.clear();
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
@@ -693,7 +697,7 @@ static void render_delete_branch_modal(AppState& state)
     ImGui::SameLine();
     if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
     {
-        delete_branch_selection = -1;
+        delete_branch_name.clear();
         ImGui::CloseCurrentPopup();
     }
 
@@ -1221,7 +1225,7 @@ static void render_recent_repo(AppState& state, int index)
         state.recent_repo_problems[index].c_str() : "";
     bool has_problem = problem[0] != '\0';
     bool is_active = repo == state.active_repo;
-    ImGui::PushID(index);
+    ImGui::PushID(repo.c_str());
 
     char label[PICKER_LABEL_SIZE];
     snprintf(label, sizeof(label), "%s%s", folder_name(repo).c_str(),
@@ -1366,7 +1370,7 @@ static void render_branch_context_menu(AppState& state, const BranchInfo& branch
     bool can_delete = !branch.is_current && branch.location != BranchLocation::REMOTE;
     if (ImGui::MenuItem("Delete branch...", nullptr, false, can_delete))
     {
-        preselect_branch_to_delete(state, branch.name);
+        preselect_branch_to_delete(branch.name);
         state.is_delete_branch_modal_requested = true;
     }
     ImGui::Separator();
@@ -1388,7 +1392,7 @@ static void render_branch_picker_popup(AppState& state)
         for (int i = 0; i < (int)branches.size(); ++i)
         {
             const BranchInfo& branch = branches[i];
-            ImGui::PushID(i);
+            ImGui::PushID(branch.name.c_str()); // a menu stays on its branch across refreshes
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             char entry[PICKER_LABEL_SIZE];
@@ -1461,7 +1465,7 @@ static void render_publish_remote_popup(AppState& state)
     ImGui::Separator();
     for (const std::string& remote : state.repo.remotes)
     {
-        if (ImGui::Selectable(remote.c_str()))
+        if (ImGui::Selectable(remote.c_str()) && !state.is_mutation_running)
         {
             SyncPlan plan;
             plan.remote = remote;
@@ -1605,14 +1609,9 @@ static bool is_ticked(const AppState& state, const FileStatus& file)
     return state.unticked_paths.count(file.path) == 0;
 }
 
-static int count_ticked(const AppState& state)
+static int count_ticked(const AppState&)
 {
-    int count = 0;
-    for (const FileStatus& file : state.repo.files)
-    {
-        count += is_ticked(state, file) ? 1 : 0;
-    }
-    return count;
+    return frame_ticked_count;
 }
 
 // Committing needs a summary and ticked files (amending may change only the message), and
@@ -1622,8 +1621,11 @@ static bool can_commit(const AppState& state)
     // Not during a merge or rebase: committing resets the index, which would end it. The
     // conflict banner's Continue finishes it instead.
     bool has_files = count_ticked(state) > 0 || state.is_amend;
+    // Nor with conflicted files (a stash restore that conflicted): the conflict markers would
+    // be committed and the unmerged state lost
     return !state.active_repo.empty() && has_files && state.commit_summary[0] != '\0' &&
-        !state.is_mutation_running && state.repo.operation == RepoOperation::NONE;
+        !state.is_mutation_running && state.repo.operation == RepoOperation::NONE &&
+        !has_conflicts(state);
 }
 
 // x positions of the badge and the path, after the checkbox
@@ -1772,10 +1774,14 @@ static void render_tick_all(AppState& state)
 {
     int total = (int)state.repo.files.size();
     int visible = (int)visible_files.size();
-    int ticked = 0;
-    for (int index : visible_files)
+    int ticked = frame_ticked_count;
+    if (visible != total)
     {
-        ticked += is_ticked(state, state.repo.files[index]) ? 1 : 0;
+        ticked = 0;
+        for (int index : visible_files)
+        {
+            ticked += is_ticked(state, state.repo.files[index]) ? 1 : 0;
+        }
     }
     bool is_mixed = ticked > 0 && ticked < visible;
     bool is_all = visible > 0 && ticked == visible;
@@ -1816,7 +1822,7 @@ static void render_tick_all(AppState& state)
 // Up/Down move the selection through the visible files when no text field has focus.
 static void handle_file_list_keys(AppState& state)
 {
-    if (ImGui::GetIO().WantTextInput || visible_files.empty())
+    if (ImGui::GetIO().WantTextInput || visible_files.empty() || is_any_popup_open())
     {
         return;
     }
@@ -1875,11 +1881,7 @@ static const char* operation_name(RepoOperation operation)
 static void render_conflict_banner(AppState& state)
 {
     RepoOperation operation = state.repo.operation;
-    int conflicted = 0;
-    for (const FileStatus& file : state.repo.files)
-    {
-        conflicted += file.is_conflicted ? 1 : 0;
-    }
+    int conflicted = frame_conflicted_count;
     if (operation == RepoOperation::NONE && conflicted == 0)
     {
         return;
@@ -2010,7 +2012,8 @@ static void render_file_list(AppState& state)
     {
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
         {
-            ImGui::PushID(visible_files[i]);
+            // By path: an open right-click menu must stay on its file when a refresh reorders
+            ImGui::PushID(state.repo.files[visible_files[i]].path.c_str());
             render_file_row(state, visible_files[i], layout);
             ImGui::PopID();
         }
@@ -2175,7 +2178,7 @@ static void render_commit_row(AppState& state, const CommitInfo& commit)
 static void handle_history_keys(AppState& state)
 {
     const std::vector<CommitInfo>& commits = state.repo.commits;
-    if (ImGui::GetIO().WantTextInput || commits.empty())
+    if (ImGui::GetIO().WantTextInput || commits.empty() || is_any_popup_open())
     {
         return;
     }
@@ -2240,7 +2243,7 @@ static void render_history_tab(AppState& state)
     {
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
         {
-            ImGui::PushID(i);
+            ImGui::PushID(state.repo.commits[i].full_hash.c_str());
             render_commit_row(state, state.repo.commits[i]);
             ImGui::PopID();
         }
@@ -2372,37 +2375,7 @@ static bool can_pick_lines(const AppState& state, const DiffView& view)
         return false;
     }
 
-    constexpr const char* WHOLE_FILE_HEADERS[] = { "new file", "deleted file", "rename ",
-        "similarity", "copy ", "Binary files" };
-    bool has_change = false;
-    for (const DiffLine& line : view.lines)
-    {
-        has_change = has_change || is_change_line(line);
-        if (line.kind != DiffLineKind::HEADER)
-        {
-            continue;
-        }
-        for (const char* header : WHOLE_FILE_HEADERS)
-        {
-            if (view.text.compare(line.start, strlen(header), header) == 0)
-            {
-                return false;
-            }
-        }
-    }
-    return has_change;
-}
-
-// Whether a change line goes into the commit: the file's tick, unless lines were picked.
-static bool is_line_included(const AppState& state, const DiffView& view, int index)
-{
-    auto selection = state.line_selections.find(state.selected_file_path);
-    if (selection == state.line_selections.end() || selection->second.diff_text != view.text)
-    {
-        return state.unticked_paths.count(state.selected_file_path) == 0;
-    }
-    const std::vector<char>& excluded = selection->second.is_excluded;
-    return index >= (int)excluded.size() || excluded[index] == 0;
+    return view.has_changes && !view.is_whole_file;
 }
 
 // Include or leave out the change lines in [begin, end). A file with every change included
@@ -2450,10 +2423,13 @@ static void set_lines_included(AppState& state, const DiffView& view, int begin,
 // drawn small enough to fit a text row. Other lines get the same blank space.
 static void render_line_pick(AppState& state, const DiffView& view, int index, float size)
 {
+    // As tall as the text beside it: a taller item would change the row height the clipper
+    // was told
     const DiffLine& line = view.lines[index];
+    float height = ImGui::GetTextLineHeight();
     if (!is_change_line(line) && line.kind != DiffLineKind::HUNK)
     {
-        ImGui::Dummy(ImVec2(size, size));
+        ImGui::Dummy(ImVec2(size, height));
         return;
     }
 
@@ -2470,25 +2446,41 @@ static void render_line_pick(AppState& state, const DiffView& view, int index, f
             ++end;
         }
     }
+    // Count with the selection looked up once: a hunk can hold every line of a huge diff
+    const std::vector<char>* excluded = nullptr;
+    auto selection = state.line_selections.find(state.selected_file_path);
+    if (selection != state.line_selections.end() && selection->second.diff_text == view.text)
+    {
+        excluded = &selection->second.is_excluded;
+    }
+    bool is_file_ticked = state.unticked_paths.count(state.selected_file_path) == 0;
     int changes = 0;
     int included = 0;
     for (int i = begin; i < end; ++i)
     {
-        if (is_change_line(view.lines[i]))
+        if (!is_change_line(view.lines[i]))
         {
-            ++changes;
-            included += is_line_included(state, view, i) ? 1 : 0;
+            continue;
+        }
+        ++changes;
+        if (excluded == nullptr)
+        {
+            included += is_file_ticked ? 1 : 0;
+        }
+        else
+        {
+            included += i >= (int)excluded->size() || (*excluded)[i] == 0 ? 1 : 0;
         }
     }
     if (changes == 0)
     {
-        ImGui::Dummy(ImVec2(size, size));
+        ImGui::Dummy(ImVec2(size, height));
         return;
     }
 
     ImGui::PushID(index);
     ImVec2 position = ImGui::GetCursorScreenPos();
-    bool is_clicked = ImGui::InvisibleButton("##pick", ImVec2(size, size));
+    bool is_clicked = ImGui::InvisibleButton("##pick", ImVec2(size, height));
     ImGui::PopID();
     bool is_hovered = ImGui::IsItemHovered();
     if (is_hovered)
@@ -2497,9 +2489,11 @@ static void render_line_pick(AppState& state, const DiffView& view, int index, f
             "Include this line");
     }
 
-    float inset = std::floor(size * LINE_PICK_INSET);
-    ImVec2 box_min = ImVec2(position.x + inset, position.y + inset);
-    ImVec2 box_max = ImVec2(position.x + size - inset, position.y + size - inset);
+    float inset = std::floor(height * LINE_PICK_INSET);
+    float box_size = height - inset * 2.0f;
+    float box_x = position.x + std::floor((size - box_size) * 0.5f);
+    ImVec2 box_min = ImVec2(box_x, position.y + inset);
+    ImVec2 box_max = ImVec2(box_x + box_size, position.y + inset + box_size);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     float rounding = ImGui::GetStyle().FrameRounding * LINE_PICK_ROUNDING;
     draw->AddRectFilled(box_min, box_max,
@@ -2639,21 +2633,13 @@ static void render_empty_state(AppState& state, ImVec2 available)
     ImGui::TextDisabled("No repository open");
 }
 
-// Git prints "Binary files a/x and b/x differ" instead of hunks for binary changes.
-static bool is_binary_diff(const std::string& diff)
-{
-    bool has_binary_line = diff.rfind("Binary files ", 0) == 0 ||
-        diff.find("\nBinary files ") != std::string::npos;
-    return has_binary_line && diff.find("\n@@") == std::string::npos;
-}
-
 // Show the diff, or a placeholder for binary files and diffs over the size limit.
 // With pick_state, lines can be picked for a partial commit (see render_diff).
 static void render_diff_or_placeholder(DiffView& view, ImVec2 available, const char* id,
     AppState* pick_state, bool is_one_file)
 {
     float hint_y = available.y * EMPTY_HINT_Y_FRACTION;
-    if (is_binary_diff(view.text))
+    if (view.is_binary)
     {
         render_centered_hint("Binary file changed. No text diff to show.", hint_y);
         return;
@@ -2698,7 +2684,7 @@ static void render_commit_pane(AppState& state, ImVec2 available)
     for (int i = 0; i < (int)details.files.size(); ++i)
     {
         const FileStatus& file = details.files[i];
-        ImGui::PushID(i);
+        ImGui::PushID(file.path.c_str());
         FileBadge badge = file_badge(file);
         ImGui::TextColored(badge.color, "%c", file.index_status);
         ImGui::SameLine();
@@ -2832,7 +2818,8 @@ static void render_right_content(AppState& state)
             render_commit_pane(state, available);
         }
     }
-    else if (!state.selected_stash_ref.empty())
+    else if (!state.selected_stash_ref.empty() && current_branch_stash(state) != nullptr &&
+        current_branch_stash(state)->ref == state.selected_stash_ref)
     {
         render_stash_pane(state);
     }
@@ -2897,7 +2884,7 @@ static void render_splitter(AppState& state, float height)
 static void handle_shortcuts(AppState& state)
 {
     // Not under a modal or an open menu: their keys are theirs
-    if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+    if (is_any_popup_open())
     {
         return;
     }
@@ -2964,6 +2951,7 @@ static void handle_shortcuts(AppState& state)
 void gui_render(AppState& state)
 {
     ui_scale = ImGui::GetStyle().FontScaleDpi;
+    count_files(state);
     if (is_first_frame)
     {
         LOG_INFO("gui_render: first frame, display=%.0fx%.0f",
@@ -2986,7 +2974,8 @@ void gui_render(AppState& state)
     render_menu_bar(state);
 
     const ImGuiIO& io = ImGui::GetIO();
-    float menu_height = ImGui::GetFrameHeight();
+    float menu_height = state.title_bar.height > 0.0f ? state.title_bar.height :
+        ImGui::GetFrameHeight();
     float total_width = io.DisplaySize.x;
     float total_height = io.DisplaySize.y - menu_height;
     float content_height = total_height - scaled(HEADER_HEIGHT);

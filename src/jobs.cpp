@@ -21,6 +21,7 @@ static bool is_running_job = false;
 static Job running_job;
 static bool is_stop_requested = false;
 static volatile long cancel_requested = 0; // read by git while a network job runs
+constexpr double MILLISECONDS_PER_SECOND = 1000.0;
 
 static bool is_mutation(JobKind kind)
 {
@@ -52,6 +53,7 @@ static bool is_mutation(JobKind kind)
         case JobKind::LOAD_LAST_COMMIT:
         case JobKind::LOAD_STASH_DIFF:
         case JobKind::CLONE: // creates a repository; the open one is untouched
+        case JobKind::CHECK_RECENT:
             return false;
     }
     return false;
@@ -114,6 +116,8 @@ static const char* job_label(JobKind kind)
             return "Aborting";
         case JobKind::CLONE:
             return "Cloning";
+        case JobKind::CHECK_RECENT:
+            return "Checking recent repositories";
     }
     return "Working";
 }
@@ -128,6 +132,38 @@ static void finish_mutation(const Job& job, bool is_success, const GitResult& gi
         result.error = git_error_text(git_result);
     }
     result.has_snapshot = git_load_snapshot(job.repo_path, result.snapshot);
+}
+
+static std::vector<wchar_t> to_wide(const std::string& text)
+{
+    int length = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    std::vector<wchar_t> wide(length > 0 ? length : 1, L'\0');
+    if (length > 0)
+    {
+        MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wide.data(), length);
+    }
+    return wide;
+}
+
+// A missing folder, or a folder that is no longer a Git repository, is a problem the picker
+// shows. On the worker: a disconnected network drive can take seconds to answer.
+static void check_recent_repos(const std::vector<std::string>& paths,
+    std::vector<std::string>& problems)
+{
+    problems.assign(paths.size(), "");
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        DWORD folder = GetFileAttributesW(to_wide(paths[i]).data());
+        if (folder == INVALID_FILE_ATTRIBUTES || (folder & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        {
+            problems[i] = "The folder no longer exists.";
+        }
+        else if (GetFileAttributesW(to_wide(paths[i] + "\\.git").data()) ==
+            INVALID_FILE_ATTRIBUTES)
+        {
+            problems[i] = "The folder is no longer a Git repository.";
+        }
+    }
 }
 
 // finish_mutation for network jobs: a cancel isn't an error to show.
@@ -261,8 +297,18 @@ static void run_job(const Job& job, JobResult& result)
 
         case JobKind::STASH_AND_CHECKOUT:
         {
-            bool is_success = git_stash_push(job.repo_path, git_result) &&
-                git_checkout_branch(job.repo_path, job.text, job.flag, git_result);
+            bool is_success = git_stash_push(job.repo_path, git_result);
+            if (is_success && !git_checkout_branch(job.repo_path, job.text, job.flag, git_result))
+            {
+                // Don't leave the changes hidden in a stash: put them back, keep the error
+                GitResult restore;
+                if (!git_stash_pop(job.repo_path, "stash@{0}", restore))
+                {
+                    LOG_ERROR("stash and switch: switch failed and the stash couldn't be "
+                        "restored: %s", git_error_text(restore).c_str());
+                }
+                is_success = false;
+            }
             finish_mutation(job, is_success, git_result, result);
             break;
         }
@@ -296,7 +342,8 @@ static void run_job(const Job& job, JobResult& result)
 
         case JobKind::PULL:
         {
-            bool is_success = git_pull(job.repo_path, git_result, &cancel_requested);
+            bool is_success = git_pull(job.repo_path, job.text, git_result,
+                &cancel_requested);
             finish_network(job, is_success, git_result, result);
             break;
         }
@@ -341,6 +388,12 @@ static void run_job(const Job& job, JobResult& result)
             break;
         }
 
+        case JobKind::CHECK_RECENT:
+            result.paths = job.paths;
+            check_recent_repos(job.paths, result.problems);
+            result.is_success = true;
+            break;
+
         case JobKind::CLONE:
             result.message = job.text2;
             result.is_success = git_clone(job.text, job.text2, git_result, &cancel_requested);
@@ -372,13 +425,27 @@ static DWORD WINAPI worker_main(LPVOID)
         queue.erase(queue.begin());
         running_job = job;
         is_running_job = true;
-        InterlockedExchange(&cancel_requested, 0);
+        // A stop sets the flag after is_stop_requested, under the lock: never clear it then
+        if (!is_stop_requested)
+        {
+            InterlockedExchange(&cancel_requested, 0);
+        }
         ReleaseSRWLockExclusive(&lock);
 
         LOG_INFO("job start: %s", job_label(job.kind));
+        LARGE_INTEGER start;
+        LARGE_INTEGER end;
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&start);
         JobResult result;
         run_job(job, result);
-        LOG_INFO("job done: %s ok=%d", job_label(job.kind), (int)result.is_success);
+        QueryPerformanceCounter(&end);
+        result.duration_ms = (double)(end.QuadPart - start.QuadPart) * MILLISECONDS_PER_SECOND /
+            (double)frequency.QuadPart;
+        result.label = job_label(job.kind);
+        LOG_INFO("job done: %s ok=%d in %.1f ms", result.label, (int)result.is_success,
+            result.duration_ms);
 
         AcquireSRWLockExclusive(&lock);
         results.push_back(result);
@@ -415,10 +482,12 @@ void jobs_stop()
         return;
     }
 
-    jobs_cancel_network(); // a network job has no timeout; don't wait on it at exit
+    // Stop first, then cancel: the worker only clears the cancel flag when no stop is
+    // requested, so a network job (no timeout) can't start after this and hang the exit
     AcquireSRWLockExclusive(&lock);
     is_stop_requested = true;
     queue.clear();
+    InterlockedExchange(&cancel_requested, 1);
     ReleaseSRWLockExclusive(&lock);
     WakeConditionVariable(&queue_changed);
 

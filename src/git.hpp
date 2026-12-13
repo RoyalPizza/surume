@@ -41,9 +41,11 @@ bool git_get_remotes(const std::string& repo_path, std::vector<std::string>& rem
 bool git_fetch(const std::string& repo_path, const std::string& remote, GitResult& result,
     const volatile long* cancel);
 
-// Pull the current branch from its upstream, merging unless pull.rebase is configured.
-// Returns false on failure (including conflicts) or cancel.
-bool git_pull(const std::string& repo_path, GitResult& result, const volatile long* cancel);
+// Pull the current branch from its upstream: fetch remote (the only part cancel can stop),
+// then merge, or rebase when pull.rebase says so, honouring pull.ff. Returns false on failure
+// (including conflicts) or cancel.
+bool git_pull(const std::string& repo_path, const std::string& remote, GitResult& result,
+    const volatile long* cancel);
 
 // Push the current branch to its upstream branch, upstream_branch without the remote
 // ("feature/x" for "origin/feature/x"). Returns false on failure or cancel.

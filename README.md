@@ -33,6 +33,7 @@ Then build:
 ```
 build.bat           # debug
 build.bat release   # optimized
+build.bat profile   # optimized, with --profile and --screenshot for measuring
 ```
 
 `build.bat` finds MSVC on its own, so it runs from any terminal. The executable is written to `bin\surume.exe`.

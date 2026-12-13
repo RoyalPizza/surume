@@ -7,6 +7,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -15,13 +16,20 @@ constexpr int WIDE_PATH_SIZE = MAX_PATH * 2;
 constexpr size_t READ_CHUNK_SIZE = 4096;
 constexpr const char* UTF8_BOM = "\xEF\xBB\xBF";
 constexpr size_t UTF8_BOM_SIZE = 3;
+constexpr const char* TEMP_FILE_SUFFIX = ".tmp";
+constexpr const char* BAD_FILE_SUFFIX = ".bad";
+
+static bool to_wide_path(const std::string& path, wchar_t* wide_path)
+{
+    return MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide_path, WIDE_PATH_SIZE) != 0;
+}
 
 // Open a file by UTF-8 path. The narrow CRT functions use the ANSI code page, which breaks
 // on user folders with non-ASCII names. Returns nullptr on failure.
 static FILE* open_file(const std::string& path, const wchar_t* mode)
 {
     wchar_t wide_path[WIDE_PATH_SIZE] = {};
-    if (MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide_path, WIDE_PATH_SIZE) == 0)
+    if (!to_wide_path(path, wide_path))
     {
         return nullptr;
     }
@@ -57,7 +65,43 @@ static bool parse_toml_file(const std::string& path, toml_result_t& toml)
 
     size_t start = text.compare(0, UTF8_BOM_SIZE, UTF8_BOM) == 0 ? UTF8_BOM_SIZE : 0;
     toml = toml_parse(text.c_str() + start, (int)(text.size() - start));
+    if (!toml.ok)
+    {
+        // The next save writes the defaults over it: keep the user's file next to it
+        wchar_t wide_path[WIDE_PATH_SIZE] = {};
+        wchar_t wide_backup[WIDE_PATH_SIZE] = {};
+        if (to_wide_path(path, wide_path) && to_wide_path(path + BAD_FILE_SUFFIX, wide_backup))
+        {
+            CopyFileW(wide_path, wide_backup, FALSE);
+        }
+        LOG_WARN("persistence: %s is not valid TOML (%s); kept a copy as %s%s", path.c_str(),
+            toml.errmsg, path.c_str(), BAD_FILE_SUFFIX);
+    }
     return toml.ok;
+}
+
+// Finish writing path through its temporary file: close it, check that every write worked,
+// then replace the old file in one step, so a crash or a full disk never leaves it half
+// written. Returns false (and keeps the old file) on any failure.
+static bool replace_file(FILE* file, const std::string& path)
+{
+    bool is_written = ferror(file) == 0;
+    is_written = fclose(file) == 0 && is_written;
+
+    wchar_t wide_temp[WIDE_PATH_SIZE] = {};
+    wchar_t wide_path[WIDE_PATH_SIZE] = {};
+    if (!to_wide_path(path + TEMP_FILE_SUFFIX, wide_temp) || !to_wide_path(path, wide_path))
+    {
+        return false;
+    }
+    if (is_written && MoveFileExW(wide_temp, wide_path,
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        return true;
+    }
+    LOG_ERROR("persistence: could not write %s (%u)", path.c_str(), (unsigned)GetLastError());
+    DeleteFileW(wide_temp);
+    return false;
 }
 
 static std::string escape_toml(const std::string& text)
@@ -153,10 +197,12 @@ static void load_settings(AppState& state, const std::string& path)
         state.settings.is_auto_fetch_enabled = auto_fetch.u.boolean;
     }
 
+    // Clamped like the Settings field: 0 or less would fetch on every frame
     toml_datum_t interval = toml_get(toml.toptab, "auto_fetch_interval_min");
     if (interval.type == TOML_INT64)
     {
-        state.settings.auto_fetch_interval_minutes = (int)interval.u.int64;
+        state.settings.auto_fetch_interval_minutes = (int)std::clamp(interval.u.int64,
+            (int64_t)AUTO_FETCH_MIN_MINUTES, (int64_t)AUTO_FETCH_MAX_MINUTES);
     }
 
     toml_datum_t editor = toml_get(toml.toptab, "editor_path");
@@ -189,7 +235,7 @@ static void load_settings(AppState& state, const std::string& path)
 
 static bool save_repositories(const AppState& state, const std::string& path)
 {
-    FILE* file = open_file(path, L"w");
+    FILE* file = open_file(path + TEMP_FILE_SUFFIX, L"w");
     if (file == nullptr)
     {
         LOG_ERROR("persistence: failed to open repositories.toml for writing");
@@ -205,13 +251,12 @@ static bool save_repositories(const AppState& state, const std::string& path)
         fprintf(file, "  \"%s\",\n", escape_toml(repo).c_str());
     }
     fprintf(file, "]\n");
-    fclose(file);
-    return true;
+    return replace_file(file, path);
 }
 
 static bool save_settings(const AppState& state, const std::string& path)
 {
-    FILE* file = open_file(path, L"w");
+    FILE* file = open_file(path + TEMP_FILE_SUFFIX, L"w");
     if (file == nullptr)
     {
         LOG_ERROR("persistence: failed to open settings.toml for writing");
@@ -232,8 +277,7 @@ static bool save_settings(const AppState& state, const std::string& path)
         settings.is_discard_confirmed ? "true" : "false");
     fprintf(file, "confirm_drop_stash      = %s\n",
         settings.is_stash_drop_confirmed ? "true" : "false");
-    fclose(file);
-    return true;
+    return replace_file(file, path);
 }
 
 void persistence_load(AppState& state, const std::string& directory)

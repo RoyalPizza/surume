@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-rem Usage: build.bat [release|test]   (debug by default; test builds and runs the tests)
+rem Usage: build.bat [release|profile|test]   (debug by default; test builds and runs the tests)
 
 rem Find MSVC via vswhere unless cl is already on PATH (e.g. a Developer Command Prompt)
 where cl >nul 2>nul
@@ -29,11 +29,15 @@ rem Third-party headers are external: their warnings can't fail our /WX build
 set INCLUDES=/I src /external:W0 /external:I %IMGUI% /external:I %IMGUI%\backends /external:I %TOML%
 set DEFINES=/DUNICODE /D_UNICODE
 
+rem profile: an optimized build with the measuring tools (--profile, --screenshot)
 if "%1"=="release" (
     set CFG=/O2 /MD /DNDEBUG
     set LINKCFG=
+) else if "%1"=="profile" (
+    set CFG=/O2 /Zi /MD /DNDEBUG /DSURUME_TOOLS
+    set LINKCFG=/DEBUG
 ) else (
-    set CFG=/Od /Zi /RTC1 /MDd /D_DEBUG /DSURUME_DEBUG
+    set CFG=/Od /Zi /RTC1 /MDd /D_DEBUG /DSURUME_DEBUG /DSURUME_TOOLS
     set LINKCFG=/DEBUG
 )
 

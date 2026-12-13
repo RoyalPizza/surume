@@ -65,7 +65,7 @@ Design:
 - **Stale results are dropped.** Each job carries the repository path and a generation number. If the user switched repositories or a newer refresh was queued, older results are ignored.
 - **Refreshes coalesce.** Queuing a refresh while one is waiting replaces it instead of adding another.
 - **Mutations are exclusive.** While a mutating job (commit, checkout, pull, push, stash, discard) runs, the GUI disables other mutating actions and shows what is running. Read-only views stay usable.
-- **Network jobs can be cancelled.** They go through `git_run_network`: no timeout, and the process runs in a job object, so `jobs_cancel_network` (the Cancel button, and `jobs_stop` at exit) ends git and every helper it started. Local commands keep the 15-second timeout of `git_run`.
+- **Network jobs can be cancelled.** They go through `git_run_network`: no timeout, and the process runs in a job object, so `jobs_cancel_network` (the Cancel button, and `jobs_stop` at exit) ends git and every helper it started. Commands that change the repository have no timeout and no cancel (stopping a commit, checkout or rebase half way could leave it half updated). Read-only queries stop after 60 seconds.
 - **Every mutation ends with a refresh** of status, branches, and log.
 
 ## Application State
@@ -86,8 +86,11 @@ Every command goes through `git_run`:
 - `CreateProcessW` with UTF-8 to UTF-16 conversion; output is kept as UTF-8.
 - `-c core.quotepath=false` on every command so paths stay readable UTF-8.
 - Captured stdout, stderr, and exit code in a `GitResult`.
+- Every command runs in a job object (not kill-on-close, so a daemon like fsmonitor survives), so a timeout or cancel ends the hooks and helpers it started too.
+- Output pipes are 1 MB and drained without waiting while data flows; a 10 MB diff arrives in about 0.2 s.
+- Diffs pass `--no-ext-diff --no-color --no-textconv --src-prefix=a/ --dst-prefix=b/`, so user settings can't change what partial-commit patches are built from.
 - The executable is `git` from `PATH` unless Settings name one (`git_set_executable`, applied on the worker by a `FIND_GIT` job).
-- `GIT_TERMINAL_PROMPT=0` is set at startup, so git never waits on a terminal prompt nobody can see.
+- Git gets its own environment block with `GIT_TERMINAL_PROMPT=0` and `GIT_EDITOR=true`, so it never waits on a prompt or editor nobody can see; terminals and editors Surume opens keep the user's environment.
 - Planned: redacting credentials from URLs in logs.
 
 Repository validation uses `git rev-parse --show-toplevel`; the chosen folder must equal the returned top level after normalization. Users open repository roots only.
@@ -143,7 +146,7 @@ Files are opened with wide-character APIs so non-ASCII user folders work, and se
 
 ## Build Layout
 
-- `build.bat` builds a debug executable; `build.bat release` builds an optimized one.
+- `build.bat` builds a debug executable; `build.bat release` builds an optimized one; `build.bat profile` builds an optimized one with the measuring tools (`SURUME_TOOLS`: `--profile`, `--screenshot`).
 - The executable goes to `bin/surume.exe` (tests: `bin/surume_tests.exe`); intermediate files go to `obj/`, which is emptied at the start of every build.
 - Debug builds define `SURUME_DEBUG`, which enables `%APPDATA%\Surume\surume_debug.log` (overwritten on each launch).
 - `src/surume.rc` embeds `src/surume.ico` (16 to 256 px) as icon resource 1: the exe icon and the window/taskbar icon. The logo source is `docs/logo/surume.svg`; `docs/logo/make_icon.py` regenerates `surume.png` and `surume.ico` from it (needs Pillow and Edge). Rejected concepts are kept in `docs/logo/concepts/`.
@@ -155,5 +158,6 @@ Files are opened with wide-character APIs so non-ASCII user folders work, and se
 - The tests create throwaway repositories under `%TEMP%\surume tests ë日\` (non-ASCII and spaces on purpose) and delete the folder afterwards.
 - Covered (111 checks): sync and clone (publish, push, fetch, pull, clone against a local bare repository, picking the remote, cancel), partial-commit patches, continuing and aborting a merge, error explanations, repository root validation, command-line quoting and UTF-8 round trips through commit messages, status parsing (renames, non-ASCII and quoted names, conflicts, ahead/behind), diffs of untracked files, branch and log parsing, branch create/switch/delete, commit selection, amend, discard, stash, commit details, and settings persistence (including theme) in a non-ASCII folder.
 - Add a test with every new Git feature.
+- `--profile <report.txt>` (debug and profile builds) waits for the repository and `--select` diff, times 240 frames' CPU work, and writes startup, frame times, memory checkpoints and every job's worker time.
 - Debug builds take `--screenshot <file.bmp> [--theme <key>] [--select <changed file>]`: draw 90 frames, save the last one from the back buffer, and quit. It works while the PC is locked, when screen capture only sees a blank window.
 - Manual QA against repositories with: a clean tree, untracked files, deleted and renamed files, merge conflicts, detached `HEAD`, no remote, ahead/behind state, and a very large change set.
