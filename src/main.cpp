@@ -1077,6 +1077,27 @@ static std::string get_app_data_dir()
 // App
 // -------------------------------------------------------------------------
 
+// Look at each recent repository on disk: a missing folder, or a folder that is no longer a
+// Git repository, gets a problem the repository picker shows. Cheap: one or two attribute
+// reads per repository.
+static void check_recent_repos(AppState& state)
+{
+    state.recent_repo_problems.assign(state.recent_repos.size(), "");
+    for (size_t i = 0; i < state.recent_repos.size(); ++i)
+    {
+        const std::string& repo = state.recent_repos[i];
+        DWORD folder = GetFileAttributesW(to_wide(repo).data());
+        if (folder == INVALID_FILE_ATTRIBUTES || (folder & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        {
+            state.recent_repo_problems[i] = "The folder no longer exists.";
+        }
+        else if (GetFileAttributesW(to_wide(repo + "\\.git").data()) == INVALID_FILE_ATTRIBUTES)
+        {
+            state.recent_repo_problems[i] = "The folder is no longer a Git repository.";
+        }
+    }
+}
+
 static Job make_job(const AppState& state, JobKind kind)
 {
     Job job;
@@ -1250,6 +1271,7 @@ static void apply_open_repo(AppState& state, const JobResult& result)
         std::remove(state.recent_repos.begin(), state.recent_repos.end(), root),
         state.recent_repos.end());
     state.recent_repos.insert(state.recent_repos.begin(), root);
+    check_recent_repos(state);
     state.selected_file_path.clear();
     clear_diff(state.diff);
     state.status_message.clear();
@@ -1692,6 +1714,16 @@ static void handle_request(AppState& state, const Request& request, Window& wind
             jobs_cancel_network();
             break;
 
+        case RequestKind::REMOVE_RECENT_REPO:
+            state.recent_repos.erase(std::remove(state.recent_repos.begin(),
+                state.recent_repos.end(), request.text), state.recent_repos.end());
+            check_recent_repos(state);
+            if (!persistence_save(state, app_data_dir))
+            {
+                state.status_message = "Could not save the recent list to " + app_data_dir;
+            }
+            break;
+
         case RequestKind::EXIT:
             window.is_quit_requested = true;
             break;
@@ -1933,6 +1965,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     }
 
     app_init(state);
+    check_recent_repos(state);
 
     int frame_count = 0;
     int active_frames = ACTIVE_FRAMES;
@@ -1961,6 +1994,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
             // Files may have changed in an editor or terminal while we were in the background
             main_window.was_activated = false;
             push_request(state, RequestKind::REFRESH);
+            check_recent_repos(state);
         }
         apply_results(state);
         handle_auto_fetch(state);

@@ -152,6 +152,7 @@ enum class RequestKind
     PUSH,             // text: remote, text2: upstream branch without the remote
     PUBLISH,          // text: remote, text2: branch
     CANCEL_SYNC,      // stop the running fetch, pull, push or publish
+    REMOVE_RECENT_REPO, // text: repository path to drop from the recent list
 };
 
 struct Request
@@ -194,6 +195,7 @@ struct AppState
     std::string active_repo_name;
     int repo_generation = 0; // bumped on every switch; results for older generations are dropped
     std::vector<std::string> recent_repos;
+    std::vector<std::string> recent_repo_problems; // per recent repo: empty, or what's wrong
     std::string restore_repo; // last active repository from settings, until it reopens or fails
     RepoSnapshot repo;
 

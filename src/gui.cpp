@@ -19,6 +19,7 @@ constexpr float HEADER_HEIGHT = 40.0f;
 constexpr float HEADER_PADDING_X = 8.0f;
 constexpr float HEADER_BUTTON_SPACING = 4.0f;
 constexpr float SYNC_BUTTON_EXTRA_WIDTH = 16.0f;
+constexpr float REPO_PICKER_MIN_WIDTH = 260.0f;
 constexpr float SPLITTER_WIDTH = 4.0f;
 constexpr float MIN_COLUMN_WIDTH = 160.0f;
 constexpr float MAX_COLUMN_WIDTH = 600.0f;
@@ -997,6 +998,70 @@ static std::string folder_name(const std::string& path)
     return slash != std::string::npos ? path.substr(slash + 1) : path;
 }
 
+// One recent repository in the picker: click to switch, x (or right-click) to remove it from
+// the list. A repository with a problem (folder gone, no longer a repository) is marked.
+static void render_recent_repo(AppState& state, int index)
+{
+    const std::string& repo = state.recent_repos[index];
+    const char* problem = index < (int)state.recent_repo_problems.size() ?
+        state.recent_repo_problems[index].c_str() : "";
+    bool has_problem = problem[0] != '\0';
+    bool is_active = repo == state.active_repo;
+    ImGui::PushID(index);
+
+    char label[PICKER_LABEL_SIZE];
+    snprintf(label, sizeof(label), "%s%s", folder_name(repo).c_str(),
+        has_problem ? "  (unavailable)" : "");
+    if (has_problem)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, theme_colors().error_text);
+    }
+    float remove_width = ImGui::GetFrameHeight();
+    bool is_clicked = ImGui::Selectable(label, is_active, ImGuiSelectableFlags_AllowOverlap,
+        ImVec2(ImGui::GetContentRegionAvail().x - remove_width, 0));
+    if (has_problem)
+    {
+        ImGui::PopStyleColor();
+    }
+    if (is_clicked && !is_active)
+    {
+        request_text(state, RequestKind::SWITCH_REPO, repo);
+        ImGui::CloseCurrentPopup();
+    }
+    if (ImGui::IsItemHovered())
+    {
+        if (has_problem)
+        {
+            ImGui::SetTooltip("%s\n%s", repo.c_str(), problem);
+        }
+        else
+        {
+            ImGui::SetTooltip("%s", repo.c_str());
+        }
+    }
+
+    bool is_remove_requested = false;
+    if (ImGui::BeginPopupContextItem("##recentmenu"))
+    {
+        is_remove_requested = ImGui::MenuItem("Remove from list", nullptr, false, !is_active);
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(is_active);
+    is_remove_requested = ImGui::SmallButton("x") || is_remove_requested;
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        ImGui::SetTooltip(is_active ? "The open repository stays in the list" :
+            "Remove from list");
+    }
+    ImGui::EndDisabled();
+    if (is_remove_requested)
+    {
+        request_text(state, RequestKind::REMOVE_RECENT_REPO, repo);
+    }
+    ImGui::PopID();
+}
+
 static void render_repo_picker(AppState& state)
 {
     const char* name = state.active_repo_name.empty() ? "No Repository" :
@@ -1008,6 +1073,8 @@ static void render_repo_picker(AppState& state)
         ImGui::OpenPopup("RepoPicker");
     }
 
+    ImGui::SetNextWindowSizeConstraints(ImVec2(scaled(REPO_PICKER_MIN_WIDTH), 0),
+        ImVec2(FLT_MAX, FLT_MAX));
     if (!ImGui::BeginPopup("RepoPicker"))
     {
         return;
@@ -1022,17 +1089,9 @@ static void render_repo_picker(AppState& state)
     }
     else
     {
-        for (const std::string& repo : state.recent_repos)
+        for (int i = 0; i < (int)state.recent_repos.size(); ++i)
         {
-            if (ImGui::Selectable(folder_name(repo).c_str()))
-            {
-                request_text(state, RequestKind::SWITCH_REPO, repo);
-                ImGui::CloseCurrentPopup();
-            }
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("%s", repo.c_str());
-            }
+            render_recent_repo(state, i);
         }
         ImGui::Separator();
     }
