@@ -20,6 +20,7 @@ constexpr float HEADER_PADDING_X = 8.0f;
 constexpr float HEADER_BUTTON_SPACING = 4.0f;
 constexpr float SYNC_BUTTON_EXTRA_WIDTH = 16.0f;
 constexpr float REPO_PICKER_MIN_WIDTH = 260.0f;
+constexpr float DROPDOWN_ARROW_SCALE = 0.6f; // of the font size
 constexpr float SPLITTER_WIDTH = 4.0f;
 constexpr float MIN_COLUMN_WIDTH = 160.0f;
 constexpr float MAX_COLUMN_WIDTH = 600.0f;
@@ -1017,6 +1018,26 @@ static void render_hash(const std::string& hash)
 // Header bar
 // -------------------------------------------------------------------------
 
+// A button with a down arrow after its label, for the pickers. Returns true when clicked.
+static bool dropdown_button(const char* label)
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float arrow = ImGui::GetFontSize() * DROPDOWN_ARROW_SCALE;
+    ImVec2 text = ImGui::CalcTextSize(label, nullptr, true);
+    ImVec2 size = ImVec2(text.x + style.FramePadding.x * 3.0f + arrow, 0.0f);
+    ImVec2 position = ImGui::GetCursorScreenPos();
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+    bool is_clicked = ImGui::Button(label, size);
+    ImGui::PopStyleVar();
+
+    float height = ImGui::GetItemRectSize().y;
+    ImVec2 arrow_position = ImVec2(position.x + size.x - style.FramePadding.x - arrow,
+        position.y + (height - arrow) * 0.5f);
+    ImGui::RenderArrow(ImGui::GetWindowDrawList(), arrow_position,
+        ImGui::GetColorU32(ImGuiCol_Text), ImGuiDir_Down, DROPDOWN_ARROW_SCALE);
+    return is_clicked;
+}
+
 static std::string folder_name(const std::string& path)
 {
     size_t slash = path.find_last_of("\\/");
@@ -1092,8 +1113,8 @@ static void render_repo_picker(AppState& state)
     const char* name = state.active_repo_name.empty() ? "No Repository" :
         state.active_repo_name.c_str();
     char label[PICKER_LABEL_SIZE];
-    snprintf(label, sizeof(label), " %s  v ##repobutton", name);
-    if (ImGui::Button(label))
+    snprintf(label, sizeof(label), "%s##repobutton", name);
+    if (dropdown_button(label))
     {
         ImGui::OpenPopup("RepoPicker");
     }
@@ -1239,8 +1260,8 @@ static void render_branch_picker(AppState& state)
     const std::string& current = state.repo.head.name;
     const char* name = current.empty() ? "No Branch" : current.c_str();
     char label[PICKER_LABEL_SIZE];
-    snprintf(label, sizeof(label), " %s  v ##branchbutton", name);
-    if (ImGui::Button(label))
+    snprintf(label, sizeof(label), "%s##branchbutton", name);
+    if (dropdown_button(label))
     {
         ImGui::OpenPopup("BranchPicker");
     }
@@ -2266,8 +2287,11 @@ static void render_line_pick(AppState& state, const DiffView& view, int index, f
 
 // Only the visible lines are drawn; the content width comes from the widest line so the
 // horizontal scroll range covers lines that aren't drawn.
-// With pick_state, change lines and hunks get checkboxes for a partial commit.
-static void render_diff(const DiffView& view, const char* id, AppState* pick_state)
+// With pick_state, change lines and hunks get checkboxes for a partial commit. A one-file
+// diff skips its header lines ("diff --git", "index", "---", "+++"): the file is already
+// selected. Diffs of several files (a stash) keep them, to show where each file starts.
+static void render_diff(const DiffView& view, const char* id, AppState* pick_state,
+    bool is_one_file)
 {
     ImGui::PushFont(mono_font(), 0.0f);
     float char_width = ImGui::CalcTextSize("M").x;
@@ -2289,11 +2313,22 @@ static void render_diff(const DiffView& view, const char* id, AppState* pick_sta
     float window_width = ImGui::GetWindowSize().x;
     const char* text = view.text.c_str();
 
+    int first = 0;
+    while (is_one_file && first < (int)view.lines.size() &&
+        view.lines[first].kind == DiffLineKind::HEADER)
+    {
+        ++first;
+    }
+    if (first == (int)view.lines.size())
+    {
+        first = 0; // nothing but headers (a mode change): show them
+    }
+
     ImGuiListClipper clipper;
-    clipper.Begin((int)view.lines.size(), line_height);
+    clipper.Begin((int)view.lines.size() - first, line_height);
     while (clipper.Step())
     {
-        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+        for (int i = first + clipper.DisplayStart; i < first + clipper.DisplayEnd; ++i)
         {
             const DiffLine& line = view.lines[i];
             const char* start = text + line.start;
@@ -2370,7 +2405,7 @@ static bool is_binary_diff(const std::string& diff)
 // Show the diff, or a placeholder for binary files and diffs over the size limit.
 // With pick_state, lines can be picked for a partial commit (see render_diff).
 static void render_diff_or_placeholder(DiffView& view, ImVec2 available, const char* id,
-    AppState* pick_state)
+    AppState* pick_state, bool is_one_file)
 {
     float hint_y = available.y * EMPTY_HINT_Y_FRACTION;
     if (is_binary_diff(view.text))
@@ -2392,7 +2427,7 @@ static void render_diff_or_placeholder(DiffView& view, ImVec2 available, const c
         }
         return;
     }
-    render_diff(view, id, pick_state);
+    render_diff(view, id, pick_state, is_one_file);
 }
 
 // Commit header, changed files, and the selected file's diff for the History tab.
@@ -2445,7 +2480,7 @@ static void render_commit_pane(AppState& state, ImVec2 available)
             ImGui::GetCursorPosY() + diff_area.y * EMPTY_HINT_Y_FRACTION);
         return;
     }
-    render_diff_or_placeholder(state.commit_diff, diff_area, "##commitdiff", nullptr);
+    render_diff_or_placeholder(state.commit_diff, diff_area, "##commitdiff", nullptr, true);
 }
 
 // Restore / Discard buttons over the stash's diff.
@@ -2467,7 +2502,7 @@ static void render_stash_pane(AppState& state)
     ImGui::TextDisabled("Stashed changes");
     ImGui::Separator();
     render_diff_or_placeholder(state.stash_diff, ImGui::GetContentRegionAvail(),
-        "##stashdiff", nullptr);
+        "##stashdiff", nullptr, false);
 }
 
 // The last error at the bottom of the right pane, with Git's own output behind Details and an
@@ -2556,7 +2591,7 @@ static void render_right_content(AppState& state)
     else
     {
         AppState* pick_state = can_pick_lines(state, state.diff) ? &state : nullptr;
-        render_diff_or_placeholder(state.diff, available, "##diffview", pick_state);
+        render_diff_or_placeholder(state.diff, available, "##diffview", pick_state, true);
     }
 
     render_status_message(state, available);
