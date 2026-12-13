@@ -16,6 +16,11 @@
 
 // Layout
 constexpr float HEADER_HEIGHT = 40.0f;
+constexpr float GRAPH_LANE_WIDTH = 14.0f;    // the history graph, at 100%
+constexpr float GRAPH_MAX_WIDTH = 112.0f;    // past this many lanes squeeze together
+constexpr float GRAPH_LINE_THICKNESS = 2.0f;
+constexpr float GRAPH_DOT_RADIUS = 4.0f;
+constexpr float GRAPH_RING_THICKNESS = 2.0f; // a merge's dot is a ring
 constexpr float HEADER_PADDING_X = 8.0f;
 constexpr float HEADER_BUTTON_SPACING = 4.0f;
 constexpr float SYNC_BUTTON_EXTRA_WIDTH = 16.0f;
@@ -2197,10 +2202,76 @@ static void select_commit(AppState& state, const CommitInfo& commit)
 
 // Two fixed-height lines: the subject, then hash, author and date. Nothing is right-aligned,
 // so long relative dates ("2 years, 3 months ago") can't overlap other text.
-static void render_commit_row(AppState& state, const CommitInfo& commit)
+// Where the history graph goes in each commit row: the lanes' width, and the room it takes
+// before the text.
+struct GraphLayout
+{
+    float lane_width = 0.0f;
+    float width = 0.0f;
+};
+
+static GraphLayout graph_layout(int lanes)
+{
+    GraphLayout layout;
+    if (lanes <= 0)
+    {
+        return layout;
+    }
+    layout.lane_width = std::min(scaled(GRAPH_LANE_WIDTH), scaled(GRAPH_MAX_WIDTH) / lanes);
+    layout.width = layout.lane_width * lanes + ImGui::GetStyle().ItemSpacing.x;
+    return layout;
+}
+
+// One commit's slice of the graph: its lines (upper half: top edge to middle; lower half:
+// middle to bottom edge, so rows join up) and its dot. left is the graph's left edge.
+static void draw_graph_row(const GraphRow& row, const GraphLayout& layout, float left,
+    float top, float bottom, bool is_merge, bool is_selected)
+{
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ThemeColors& colors = theme_colors();
+    float middle = (top + bottom) * 0.5f;
+    float thickness = scaled(GRAPH_LINE_THICKNESS);
+    for (const GraphEdge& edge : row.edges)
+    {
+        float x0 = left + layout.lane_width * (edge.from_lane + 0.5f);
+        float x1 = left + layout.lane_width * (edge.to_lane + 0.5f);
+        float y0 = edge.is_lower ? middle : top;
+        float y1 = edge.is_lower ? bottom : middle;
+        ImU32 color = colors.graph[edge.color % GRAPH_COLOR_COUNT];
+        if (edge.from_lane == edge.to_lane)
+        {
+            draw->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), color, thickness);
+        }
+        else
+        {
+            float bend = (y0 + y1) * 0.5f;
+            draw->AddBezierCubic(ImVec2(x0, y0), ImVec2(x0, bend), ImVec2(x1, bend),
+                ImVec2(x1, y1), color, thickness);
+        }
+    }
+
+    ImVec2 dot = ImVec2(left + layout.lane_width * (row.lane + 0.5f), middle);
+    float radius = scaled(GRAPH_DOT_RADIUS);
+    ImU32 color = colors.graph[row.color % GRAPH_COLOR_COUNT];
+    if (is_merge)
+    {
+        // Hollow over the lines meeting in it
+        ImU32 fill = ImGui::GetColorU32(is_selected ? ImGuiCol_Header : ImGuiCol_WindowBg);
+        draw->AddCircleFilled(dot, radius, fill);
+        draw->AddCircle(dot, radius, color, 0, scaled(GRAPH_RING_THICKNESS));
+    }
+    else
+    {
+        draw->AddCircleFilled(dot, radius, color);
+    }
+}
+
+static void render_commit_row(AppState& state, const CommitInfo& commit,
+    const GraphRow* graph_row, const GraphLayout& layout)
 {
     bool is_selected = commit.full_hash == state.selected_commit_hash;
     ImVec2 row_start = ImGui::GetCursorPos();
+    ImVec2 row_screen_start = ImGui::GetCursorScreenPos();
     float row_height = ImGui::GetTextLineHeightWithSpacing() * 2;
     if (ImGui::Selectable("##commit", is_selected, ImGuiSelectableFlags_AllowOverlap,
         ImVec2(0, row_height)) && !is_selected)
@@ -2229,12 +2300,21 @@ static void render_commit_row(AppState& state, const CommitInfo& commit)
         ImGui::EndPopup();
     }
 
-    ImGui::SetCursorPos(row_start);
+    float text_x = row_start.x + layout.width;
+    ImGui::SetCursorPos(ImVec2(text_x, row_start.y));
     ImGui::TextUnformatted(commit.subject.c_str());
+    ImGui::SetCursorPosX(text_x);
     render_hash(commit.hash);
     ImGui::SameLine();
     ImGui::TextDisabled("%s, %s", commit.author.c_str(), commit.date.c_str());
     ImGui::Separator();
+
+    // Drawn last, over the highlight and the separator, from this row's top to the next's
+    if (graph_row != nullptr)
+    {
+        draw_graph_row(*graph_row, layout, row_screen_start.x, row_screen_start.y,
+            ImGui::GetCursorScreenPos().y, commit.parents.size() > 1, is_selected);
+    }
 }
 
 // Up/Down move the commit selection when no text field has focus.
@@ -2305,12 +2385,15 @@ static void render_history_tab(AppState& state)
             clipper.IncludeItemByIndex(i);
         }
     }
+    const std::vector<GraphRow>& graph = state.repo.graph;
+    GraphLayout layout = graph_layout(state.repo.graph_lanes);
     while (clipper.Step())
     {
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
         {
             ImGui::PushID(state.repo.commits[i].full_hash.c_str());
-            render_commit_row(state, state.repo.commits[i]);
+            const GraphRow* graph_row = i < (int)graph.size() ? &graph[i] : nullptr;
+            render_commit_row(state, state.repo.commits[i], graph_row, layout);
             ImGui::PopID();
         }
     }

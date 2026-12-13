@@ -71,6 +71,28 @@ struct CommitInfo
     std::string author;
     std::string date;      // relative, e.g. "3 hours ago"
     std::string subject;   // first line of the message
+    std::vector<std::string> parents; // full hashes; two or more for a merge
+};
+
+// The history graph (see graph.hpp). Each commit's row holds the lines that cross it, as
+// lanes: columns, counted from the left.
+constexpr int GRAPH_COLOR_COUNT = 5; // colours cycle through the theme's graph colours
+
+// A line inside one row: in its upper half, from the row's top edge to the middle (where the
+// commit's dot is), or in its lower half, from the middle to the bottom edge.
+struct GraphEdge
+{
+    short from_lane = 0; // at the top of its half
+    short to_lane = 0;   // at the bottom of its half
+    unsigned char color = 0;
+    bool is_lower = false;
+};
+
+struct GraphRow
+{
+    short lane = 0; // where the commit's dot is
+    unsigned char color = 0;
+    std::vector<GraphEdge> edges;
 };
 
 struct StashInfo
@@ -137,6 +159,8 @@ struct RepoSnapshot
     std::vector<BranchInfo> branches;
     std::vector<FileStatus> files;
     std::vector<CommitInfo> commits;
+    std::vector<GraphRow> graph; // one row per commit
+    int graph_lanes = 0;         // the most lanes any row uses
     std::vector<StashInfo> stashes;
     std::vector<std::string> remotes;
     RepoOperation operation = RepoOperation::NONE;

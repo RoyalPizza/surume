@@ -47,7 +47,7 @@ As of 2026-12-13. Task IDs refer to `TASKS.md`.
 | Branch picker with markers; create, switch (stash prompt), delete | Done |
 | Ahead/behind counts | Done |
 | Sync button (fetch, pull, push, publish, cancel), auto-fetch | Done |
-| History list, commit details, per-file commit diffs | Done |
+| History list with a branch graph, commit details, per-file commit diffs | Done |
 | Settings window | Done |
 | Settings that take effect (Git path, default folder) | Done |
 | Themes from dev-standards: Matsuri (default), Graphite, Daylight, Washi | Done (F24) |
@@ -221,7 +221,6 @@ Settings save as soon as they change.
 
 Deliberately out of the first version, in rough priority order:
 
-- Branch graph in History.
 - GitHub (or other host) integration: sign-in, browse repositories, pull requests.
 - Syntax highlighting, side-by-side and word-level diffs.
 

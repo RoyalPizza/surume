@@ -224,6 +224,14 @@ void theme_apply(Theme theme, float dpi_scale)
     colors.diff_removed_background = ImGui::ColorConvertFloat4ToU32(
         mix(panel, rgb(palette.deleted), tint));
 
+    // The graph's lines take the theme's accent and Git colours (Matsuri's are its lanterns)
+    const uint32_t graph[GRAPH_COLOR_COUNT] = { palette.accent, palette.modified,
+        palette.renamed, palette.added, palette.conflicted };
+    for (int i = 0; i < GRAPH_COLOR_COUNT; i++)
+    {
+        colors.graph[i] = rgb_u32(graph[i]);
+    }
+
     style.ScaleAllSizes(dpi_scale);
     style.FontScaleDpi = dpi_scale;
 }

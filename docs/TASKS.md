@@ -16,12 +16,12 @@ Each task has a permanent ID: a group letter and a number, like `G3`. New tasks 
 
 ## Next
 
-Status (2026-12-13): every Features: v1 task, bug and improvement is done, and of Features: later so are F19, F20, F25 and F26. The UI scripts (C8) drive every flow through the real GUI; what's left before the release is pushing to a remote that asks for credentials (see below). Still open: F21 branch graph, F22 host integration (needs a decision, see the task), F23 syntax highlighting.
+Status (2026-12-13): every Features: v1 task, bug and improvement is done, and of Features: later so are F19, F20, F21, F25 and F26. The UI scripts (C8) drive every flow through the real GUI; what's left before the release is pushing to a remote that asks for credentials (see below). Still open: F22 host integration (needs a decision, see the task), F23 syntax highlighting.
 
 Working notes:
 
-- `build.bat test` runs 125 checks against throwaway repos (sync uses a local bare repository as the remote). Add a test with each Git feature.
-- `powershell -File src\tests\ui\run.ps1` plays the UI scripts (22 flows) against the real GUI, even with the PC locked; `-Names net_clone` also clones and fetches from GitHub over HTTPS. Add a script with each UI flow.
+- `build.bat test` runs 139 checks against throwaway repos (sync uses a local bare repository as the remote). Add a test with each Git feature.
+- `powershell -File src\tests\ui\run.ps1` plays the UI scripts (23 flows) against the real GUI, even with the PC locked; `-Names net_clone` also clones and fetches from GitHub over HTTPS. Add a script with each UI flow.
 - Not covered by the scripts: pushing to a remote that asks for credentials (and Cancel during a slow push), the mouse drag itself (the title row's hit tests are covered), and Explorer and terminal launch (skipped in scripted runs).
 - `bin\surume.exe --screenshot out.bmp --theme washi` (debug build) saves what the app draws, even with the PC locked. `build.bat profile` then `--profile report.txt [--select file]` measures it; timings taken while the PC is locked are only trustworthy for the worker-side job lines.
 - Python edits to C++ containing backslashes break when passed through a bash heredoc. Write the script to a file first.
@@ -78,7 +78,7 @@ Working notes:
 
 - [x] F19 Conflict handling: a banner while a merge, rebase, cherry-pick or revert is in progress, with Continue (once nothing is conflicted) and Abort; Mark as resolved on conflicted files. Plain commits are blocked during the operation (committing resets the index).
 - [x] F20 Clone by URL: File > Clone Repository (Ctrl+Shift+O), cancellable, opens the clone.
-- [ ] F21 Branch graph in History.
+- [x] F21 Branch graph in History: lanes laid out on the worker (`graph.cpp`) from `git log --topo-order` parents, drawn beside each commit row with the theme's accent and Git colours; merges are rings. Unit tests for the layout and a UI script with screenshots.
 - [ ] F22 GitHub (or other host) integration: sign-in, browse repositories, pull requests. Note: DESIGN.md's Product Goals say no accounts or host-specific APIs; decide before building.
 - [ ] F23 Syntax highlighting, side-by-side and word-level diffs.
 - [x] F25 External editor setting (Open in Editor, Ctrl+Shift+A; a file's right-click menu) and confirmation preferences for discarding changes and stashes.

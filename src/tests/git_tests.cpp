@@ -1,5 +1,6 @@
 // Tests for git.cpp and persistence.cpp against throwaway repositories. Run: build.bat test
 #include "git.hpp"
+#include "graph.hpp"
 #include "model.hpp"
 #include "persistence.hpp"
 
@@ -846,6 +847,81 @@ static void test_persistence(const std::string& root)
         "saving replaces the file and leaves no temporary file");
 }
 
+// A commit for graph tests: its hash and its parents' (space separated).
+static CommitInfo graph_commit(const char* hash, const char* parents)
+{
+    CommitInfo commit;
+    commit.full_hash = hash;
+    std::string list = parents;
+    size_t start = 0;
+    while (start < list.size())
+    {
+        size_t space = list.find(' ', start);
+        size_t end = space == std::string::npos ? list.size() : space;
+        commit.parents.push_back(list.substr(start, end - start));
+        start = end + 1;
+    }
+    return commit;
+}
+
+// "dot lane | upper edges | lower edges", each edge "from>to".
+static std::string describe_row(const GraphRow& row)
+{
+    std::string upper;
+    std::string lower;
+    for (const GraphEdge& edge : row.edges)
+    {
+        std::string& half = edge.is_lower ? lower : upper;
+        half += (half.empty() ? "" : " ") + std::to_string(edge.from_lane) + ">" +
+            std::to_string(edge.to_lane);
+    }
+    return std::to_string(row.lane) + " | " + upper + " | " + lower;
+}
+
+// The graph's lanes: straight history, a merge, a branch tip off the list, a truncated log.
+static void test_graph()
+{
+    std::vector<GraphRow> rows;
+    int lanes = 0;
+
+    std::vector<CommitInfo> line = { graph_commit("c", "b"), graph_commit("b", "a"),
+        graph_commit("a", "") };
+    graph_build(line, rows, lanes);
+    check(lanes == 1 && rows.size() == 3, "graph: straight history uses one lane");
+    check_equal(describe_row(rows[0]), "0 |  | 0>0", "graph: the tip starts its line");
+    check_equal(describe_row(rows[1]), "0 | 0>0 | 0>0", "graph: a middle commit passes through");
+    check_equal(describe_row(rows[2]), "0 | 0>0 | ", "graph: the root ends its line");
+
+    // m merges f (a side branch off a) into b
+    std::vector<CommitInfo> merge = { graph_commit("m", "b f"), graph_commit("f", "a"),
+        graph_commit("b", "a"), graph_commit("a", "") };
+    graph_build(merge, rows, lanes);
+    check(lanes == 2, "graph: a merge opens a second lane");
+    check_equal(describe_row(rows[0]), "0 |  | 0>0 0>1", "graph: the merge forks to both parents");
+    check_equal(describe_row(rows[1]), "1 | 0>0 1>1 | 1>1 0>0",
+        "graph: the side branch keeps its lane");
+    check_equal(describe_row(rows[2]), "0 | 0>0 1>1 | 0>0 1>1",
+        "graph: both lines head for the fork point");
+    check_equal(describe_row(rows[3]), "0 | 0>0 1>0 | ", "graph: lines join at the fork point");
+    check(rows[0].color != rows[1].color, "graph: the side branch has its own colour");
+
+    // A merge whose second parent is already on the list's main line: no new lane
+    std::vector<CommitInfo> back = { graph_commit("m", "b a"), graph_commit("b", "a"),
+        graph_commit("a", "") };
+    graph_build(back, rows, lanes);
+    check_equal(describe_row(rows[0]), "0 |  | 0>0 0>1", "graph: merge of an older commit");
+    check_equal(describe_row(rows[2]), "0 | 0>0 1>0 | ", "graph: it joins at that commit");
+
+    // The log stops before the parents: lines run off the bottom
+    std::vector<CommitInfo> cut = { graph_commit("m", "x y") };
+    graph_build(cut, rows, lanes);
+    check_equal(describe_row(rows[0]), "0 |  | 0>0 0>1", "graph: missing parents run off");
+
+    std::vector<CommitInfo> none;
+    graph_build(none, rows, lanes);
+    check(rows.empty() && lanes == 0, "graph: no commits, no lanes");
+}
+
 int main()
 {
     SetConsoleOutputCP(CP_UTF8);
@@ -868,6 +944,7 @@ int main()
     test_ahead_behind(root);
     test_sync(root);
     test_explain_error();
+    test_graph();
     test_partial_commit(root);
     test_partial_edge_cases(root);
     test_branch_names(root);

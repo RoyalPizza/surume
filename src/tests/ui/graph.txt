@@ -1,0 +1,27 @@
+# The history graph: a feature branch merged in, a second one merged, and work on main between
+open {repo}
+wait
+git config user.name Tester
+git switch -q -c feature/one
+git commit -q --allow-empty -m "Feature one: start"
+git commit -q --allow-empty -m "Feature one: finish"
+git switch -q main
+git commit -q --allow-empty -m "Main moves on"
+git switch -q -c feature/two
+git commit -q --allow-empty -m "Feature two"
+git switch -q main
+git merge -q --no-ff --no-edit feature/one
+git merge -q --no-ff --no-edit feature/two
+git commit -q --allow-empty -m "After the merges"
+key F5
+wait
+key ctrl+2
+expect commits = 9
+click ##commit #1
+wait
+expect commit ~ Merge branch 'feature/two'
+screenshot {work}\graph.bmp
+window dpi 144
+frames 5
+screenshot {work}\graph144.bmp
+window dpi 96

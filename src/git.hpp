@@ -132,8 +132,8 @@ bool git_stash_pop(const std::string& repo_path, const std::string& ref, GitResu
 // Delete a stash without applying it. Returns false on failure.
 bool git_stash_drop(const std::string& repo_path, const std::string& ref, GitResult& result);
 
-// Read recent commits on the current branch, newest first. Returns false on error
-// (including a repository with no commits yet).
+// Read recent commits on the current branch, newest first and children before parents
+// (topological order). Returns false on error (including a repository with no commits yet).
 bool git_get_log(const std::string& repo_path, std::vector<CommitInfo>& commits);
 
 // Read a commit's metadata, full message and changed files (merges compare with their first

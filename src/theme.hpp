@@ -1,5 +1,7 @@
 #pragma once
 
+#include "model.hpp" // GRAPH_COLOR_COUNT
+
 #include "imgui.h"
 
 #include <cstdint>
@@ -62,6 +64,7 @@ struct ThemeColors
     ImVec4 error_text;
     ImU32 diff_added_background = 0;
     ImU32 diff_removed_background = 0;
+    ImU32 graph[GRAPH_COLOR_COUNT] = {}; // the history graph's lines, by GraphRow colour
 };
 
 // The theme's name for people, e.g. "Graphite".

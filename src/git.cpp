@@ -1,5 +1,6 @@
 #include "git.hpp"
 
+#include "graph.hpp"
 #include "log.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -21,7 +22,7 @@ constexpr DWORD POLL_INTERVAL_MILLISECONDS = 10;
 constexpr DWORD PIPE_READ_SIZE = 64 * 1024;
 constexpr int MAX_LOG_COMMITS = 100;
 constexpr char LOG_FIELD_SEPARATOR = '\x1f';
-constexpr size_t LOG_FIELD_COUNT = 5;     // short hash, hash, author, date, subject
+constexpr size_t LOG_FIELD_COUNT = 6; // short hash, hash, parents, author, date, subject
 constexpr size_t DETAILS_FIELD_COUNT = 5; // hash, author, email, date, message
 constexpr size_t STATUS_V2_MIN_ENTRY = 3; // "? x"
 // Space-separated fields before the path in porcelain v2 entries
@@ -1357,8 +1358,9 @@ bool git_get_log(const std::string& repo_path, std::vector<CommitInfo>& commits)
     snprintf(max_count, sizeof(max_count), "--max-count=%d", MAX_LOG_COMMITS);
 
     GitResult result;
-    if (!git_run(repo_path, { "log", max_count, "--format=%h%x1f%H%x1f%an%x1f%ar%x1f%s" },
-        result))
+    // Topological order: the graph needs every commit after its children
+    if (!git_run(repo_path, { "log", max_count, "--topo-order",
+        "--format=%h%x1f%H%x1f%P%x1f%an%x1f%ar%x1f%s" }, result))
     {
         LOG_WARN("git_get_log failed (exit=%d): %s", result.exit_code,
             trim_end(result.error_output).c_str());
@@ -1376,9 +1378,16 @@ bool git_get_log(const std::string& repo_path, std::vector<CommitInfo>& commits)
         CommitInfo commit;
         commit.hash = fields[0];
         commit.full_hash = fields[1];
-        commit.author = fields[2];
-        commit.date = fields[3];
-        commit.subject = fields[4];
+        for (const std::string& parent : split(fields[2], ' '))
+        {
+            if (!parent.empty())
+            {
+                commit.parents.push_back(parent);
+            }
+        }
+        commit.author = fields[3];
+        commit.date = fields[4];
+        commit.subject = fields[5];
         commits.push_back(commit);
     }
     return true;
@@ -1765,6 +1774,7 @@ bool git_load_snapshot(const std::string& repo_path, RepoSnapshot& snapshot)
     {
         snapshot.commits.clear(); // normal for a repository with no commits yet
     }
+    graph_build(snapshot.commits, snapshot.graph, snapshot.graph_lanes);
     if (!git_get_stashes(repo_path, snapshot.stashes))
     {
         snapshot.stashes.clear();

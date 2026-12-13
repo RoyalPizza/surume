@@ -77,7 +77,8 @@ rem Tests: the non-GUI modules plus src\tests, run against throwaway repositorie
 cl %COMMON% /W0 /D_CRT_SECURE_NO_WARNINGS %TOML%\tomlc17.c
 if errorlevel 1 exit /b 1
 
-cl %COMMON% /std:c++20 /W4 /WX src\git.cpp src\log.cpp src\persistence.cpp src\tests\*.cpp
+cl %COMMON% /std:c++20 /W4 /WX src\git.cpp src\graph.cpp src\log.cpp src\persistence.cpp ^
+    src\tests\*.cpp
 if errorlevel 1 exit /b 1
 
 link /nologo /DEBUG /SUBSYSTEM:CONSOLE /OUT:%BIN%\surume_tests.exe ^
