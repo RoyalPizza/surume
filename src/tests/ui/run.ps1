@@ -1,5 +1,6 @@
 # Run the UI scripts (*.txt next to this file) against throwaway repositories.
-# Usage: powershell -File src\tests\ui\run.ps1 [name ...]   (no names: every script)
+# Usage: powershell -File src\tests\ui\run.ps1 [-Names a,b]   (no names: every script but
+# net_*, which need the internet)
 # Each script gets a fresh repository {repo} (main, two commits, pushed to {remote}, a bare
 # repository) and its own settings folder. {work} is the folder holding both.
 # Needs a debug or profile build (bin\surume.exe with --drive).
@@ -8,7 +9,8 @@ param([string[]]$Names)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\..\..\.."
 $exe = Join-Path $root 'bin\surume.exe'
-$out = Join-Path $env:TEMP 'surume_ui' # obj\ is wiped by every build
+# Not obj\ (every build wipes it), and not $env:TEMP, which may be an 8.3 short path
+$out = Join-Path $env:LOCALAPPDATA 'Temp\surume_ui'
 $timeoutSeconds = 180
 
 function Invoke-Git([string]$dir, [string[]]$gitArgs)
@@ -42,6 +44,7 @@ function New-Fixture([string]$work)
 New-Item -ItemType Directory -Force $out | Out-Null
 $scripts = Get-ChildItem "$PSScriptRoot\*.txt" | Sort-Object Name
 if ($Names) { $scripts = $scripts | Where-Object { $Names -contains $_.BaseName } }
+else { $scripts = $scripts | Where-Object { $_.BaseName -notlike 'net_*' } } # need the internet
 
 $failed = 0
 foreach ($script in $scripts)

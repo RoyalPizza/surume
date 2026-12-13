@@ -29,4 +29,8 @@ bool driver_take_folder_answer(std::string& folder);
 // The script ended (passed or failed) and its report is written: quit.
 bool driver_is_finished();
 
+// The app is quitting (a script may close it on purpose): write the report. Commands not
+// played yet fail.
+void driver_on_quit();
+
 #endif

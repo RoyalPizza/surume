@@ -1,0 +1,71 @@
+# Every dialog opens, shows, and closes with Escape or Cancel (screenshots for review)
+open {repo}
+wait
+git branch spare
+write a.txt changed\n
+key F5
+wait
+click File
+click Settings...
+frames 3
+screenshot {work}\settings.bmp
+# Escape closes the theme list first, then the dialog
+click ##theme
+expect popups ~ Combo
+key Escape
+frames 2
+expect popups !~ Combo
+expect popups ~ Settings
+key Escape
+frames 2
+expect popups !~ Settings
+click Help
+click About Surume
+frames 3
+screenshot {work}\about.bmp
+click OK
+frames 2
+key ctrl+shift+N
+frames 3
+screenshot {work}\new_branch.bmp
+key Escape
+frames 2
+expect popups !~ New Branch
+click Branch
+click Delete Branch...
+frames 3
+screenshot {work}\delete_branch.bmp
+click Cancel
+frames 2
+rclick a.txt
+click Discard changes...
+frames 3
+screenshot {work}\discard.bmp
+key Escape
+frames 2
+expect popups !~ Discard
+# Escape closes menus and pickers
+click File
+expect popups ~ Menu
+key Escape
+frames 2
+expect popups =
+click ##branchbutton
+expect popups != 
+key Escape
+frames 2
+expect popups =
+click ##branchbutton
+click ~  spare
+frames 3
+screenshot {work}\switch.bmp
+key Escape
+frames 2
+expect popups !~ Switch
+expect branch = main
+key ctrl+shift+O
+frames 3
+screenshot {work}\clone.bmp
+key Escape
+frames 2
+expect popups =

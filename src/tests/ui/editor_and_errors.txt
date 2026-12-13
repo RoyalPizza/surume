@@ -1,0 +1,38 @@
+# Open in Editor runs the configured editor with the file; an error's details open and close
+open {repo}
+wait
+write {work}\editor.bat @echo %* > "{work}\editor_args.txt"\n
+click File
+click Settings...
+click ##editor
+type {work}\editor.bat
+click Save
+wait
+expect editor = {work}\editor.bat
+write a.txt edited\n
+key F5
+wait
+rclick a.txt
+click Open in editor
+expect_file {work}\editor_args.txt ~ a.txt
+# Ctrl+Shift+A opens the repository folder
+remove {work}\editor_args.txt
+key ctrl+shift+A
+expect_file {work}\editor_args.txt ~ {repo}
+# A failed command: the status line, its Details, and dismissing it
+key ctrl+shift+N
+type bad..name
+key Enter
+wait
+expect status != 
+expect details != 
+click Details
+expect_item Hide details
+click Hide details
+expect_item Details
+key Escape
+frames 3
+click x @ Details
+frames 3
+expect status =
+expect_no_item Details

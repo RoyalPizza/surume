@@ -55,18 +55,16 @@ constexpr ImU32 CLOSE_BUTTON_HOVER = IM_COL32(0xC4, 0x2B, 0x1C, 255); // Windows
 constexpr float DIALOG_BUTTON_WIDTH = 100.0f;
 constexpr float ABOUT_WIDTH = 320.0f;
 constexpr float ABOUT_BUTTON_WIDTH = 80.0f;
-constexpr float SETTINGS_WIDTH = 480.0f;
-constexpr float SETTINGS_LABEL_WIDTH = 160.0f;
+constexpr float SETTINGS_WIDTH = 560.0f;
 constexpr float AUTO_FETCH_INPUT_WIDTH = 60.0f;
 constexpr float THEME_COMBO_WIDTH = 120.0f;
 constexpr int AUTO_FETCH_STEP = 1;
 constexpr int AUTO_FETCH_FAST_STEP = 5;
-constexpr float BRANCH_MODAL_WIDTH = 380.0f;
+constexpr float BRANCH_MODAL_WIDTH = 420.0f;
 constexpr float CREATE_BRANCH_BUTTON_WIDTH = 150.0f;
 constexpr float DELETE_LIST_HEIGHT = 120.0f;
 constexpr float DELETE_LIST_MAX_HEIGHT = 150.0f;
 constexpr float CLONE_MODAL_WIDTH = 520.0f;
-constexpr float CLONE_LABEL_WIDTH = 90.0f;
 constexpr float BROWSE_BUTTON_WIDTH = 90.0f;
 
 // Text buffers
@@ -115,6 +113,7 @@ static NavMode shown_nav_mode = NavMode::CHANGES;
 static bool should_scroll_to_selection = false; // set by arrow keys; the row scrolls into view
 static std::vector<int> visible_files;          // filtered file indices, rebuilt every frame
 static bool is_first_frame = true;
+static int last_frame_popup_count = 0; // popups open at the end of the last frame
 
 // Pixel sizes above are for 96 DPI; scale them for the current monitor.
 static float scaled(float pixels)
@@ -323,6 +322,25 @@ static void request_discard(AppState& state, const std::string& path)
 // Modals
 // -------------------------------------------------------------------------
 
+// Dimmed text that wraps at the window's edge (dialogs have a fixed width).
+static void wrapped_hint(const char* text)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
+// Escape closes the current dialog, even while one of its text fields has the keyboard (the
+// field takes the key to drop its focus, so ask for it whoever owns it). Not when a combo
+// inside the dialog was open: Escape closed that (before this frame's drawing) instead.
+static bool is_escape_pressed()
+{
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    bool was_innermost = g.BeginPopupStack.Size >= last_frame_popup_count;
+    return was_innermost &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, ImGuiKeyOwner_Any);
+}
+
 static void render_about_modal()
 {
     ImGui::SetNextWindowSize(ImVec2(scaled(ABOUT_WIDTH), 0), ImGuiCond_Always);
@@ -332,7 +350,7 @@ static void render_about_modal()
     }
 
     ImGui::Text("Surume");
-    ImGui::TextDisabled("v0.1.0 — Milestone 1");
+    ImGui::TextDisabled("v0.1.0");
     ImGui::Spacing();
     ImGui::TextWrapped("A native C++ desktop Git client built with Dear ImGui.");
     ImGui::Spacing();
@@ -340,7 +358,8 @@ static void render_about_modal()
     ImGui::Spacing();
 
     ImGui::SetCursorPosX((ImGui::GetWindowWidth() - scaled(ABOUT_BUTTON_WIDTH)) * 0.5f);
-    if (ImGui::Button("OK", ImVec2(scaled(ABOUT_BUTTON_WIDTH), 0)))
+    if (ImGui::Button("OK", ImVec2(scaled(ABOUT_BUTTON_WIDTH), 0)) ||
+        is_escape_pressed())
     {
         ImGui::CloseCurrentPopup();
     }
@@ -378,29 +397,37 @@ static void render_settings_modal(AppState& state)
         load_settings_fields(state.settings);
     }
 
-    float input_width = ImGui::GetContentRegionAvail().x - scaled(SETTINGS_LABEL_WIDTH) -
-        ImGui::GetStyle().ItemSpacing.x;
+    // The widest label decides where the fields start (it depends on the theme's font).
+    // label_width counts from the window's edge, as SameLine does.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float label_width = style.WindowPadding.x + ImGui::CalcTextSize("Default open directory").x +
+        style.ItemSpacing.x * 2.0f;
+    float input_width = ImGui::GetContentRegionAvail().x - (label_width - style.WindowPadding.x);
 
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("Git executable path");
-    ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(input_width);
     ImGui::InputTextWithHint("##gitpath", "Leave empty to use PATH",
         settings_git_path, sizeof(settings_git_path));
 
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("Default open directory");
-    ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(input_width);
     ImGui::InputTextWithHint("##opendir", "Leave empty for last used",
         settings_open_directory, sizeof(settings_open_directory));
 
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("External editor");
-    ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(input_width);
-    ImGui::InputTextWithHint("##editor", "Path to the editor's exe; empty: default app",
+    ImGui::InputTextWithHint("##editor", "Editor's exe; empty: each file's default app",
         settings_editor_path, sizeof(settings_editor_path));
 
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("Theme");
-    ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(scaled(THEME_COMBO_WIDTH));
     const char* theme_names[THEME_COUNT];
     for (int i = 0; i < THEME_COUNT; i++)
@@ -410,8 +437,9 @@ static void render_settings_modal(AppState& state)
     ImGui::Combo("##theme", &settings_theme, theme_names, THEME_COUNT);
 
     ImGui::Separator();
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("Auto-fetch");
-    ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::SameLine(label_width);
     ImGui::Checkbox("##autofetch", &settings_is_auto_fetch_enabled);
     if (settings_is_auto_fetch_enabled)
     {
@@ -428,10 +456,11 @@ static void render_settings_modal(AppState& state)
     }
 
     ImGui::Separator();
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("Confirm before");
-    ImGui::SameLine(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::SameLine(label_width);
     ImGui::Checkbox("discarding changes", &settings_is_discard_confirmed);
-    ImGui::SetCursorPosX(scaled(SETTINGS_LABEL_WIDTH));
+    ImGui::SetCursorPosX(label_width);
     ImGui::Checkbox("discarding a stash", &settings_is_stash_drop_confirmed);
 
     ImGui::Spacing();
@@ -454,7 +483,8 @@ static void render_settings_modal(AppState& state)
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
+    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)) ||
+        is_escape_pressed())
     {
         is_settings_loaded = false;
         ImGui::CloseCurrentPopup();
@@ -501,9 +531,13 @@ static void render_clone_modal(AppState& state)
         state.picked_clone_folder.clear();
     }
 
-    float label_width = scaled(CLONE_LABEL_WIDTH);
-    float input_width = ImGui::GetContentRegionAvail().x - label_width -
-        ImGui::GetStyle().ItemSpacing.x;
+    // The widest label decides where the fields start (it depends on the theme's font).
+    // label_width counts from the window's edge, as SameLine does.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float label_width = style.WindowPadding.x + ImGui::CalcTextSize("Into folder").x +
+        style.ItemSpacing.x * 2.0f;
+    float input_width = ImGui::GetContentRegionAvail().x - (label_width - style.WindowPadding.x);
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("URL");
     ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(input_width);
@@ -517,6 +551,7 @@ static void render_clone_modal(AppState& state)
         strncpy_s(clone_name, name_from_url(clone_url).c_str(), sizeof(clone_name) - 1);
     }
 
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("Into folder");
     ImGui::SameLine(label_width);
     float browse_width = scaled(BROWSE_BUTTON_WIDTH);
@@ -529,6 +564,7 @@ static void render_clone_modal(AppState& state)
         request_text(state, RequestKind::PICK_CLONE_FOLDER, clone_folder);
     }
 
+    ImGui::AlignTextToFramePadding();
     ImGui::Text("Name");
     ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(input_width);
@@ -542,7 +578,9 @@ static void render_clone_modal(AppState& state)
     ImGui::Spacing();
     if (is_valid)
     {
-        ImGui::TextDisabled("Creates %s", destination.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("Creates %s", destination.c_str()); // long paths wrap
+        ImGui::PopStyleColor();
     }
     else
     {
@@ -565,7 +603,8 @@ static void render_clone_modal(AppState& state)
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
+    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)) ||
+        is_escape_pressed())
     {
         ImGui::CloseCurrentPopup();
     }
@@ -613,7 +652,8 @@ static void render_new_branch_modal(AppState& state)
     }
 
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
+    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)) ||
+        is_escape_pressed())
     {
         new_branch_name[0] = '\0';
         ImGui::CloseCurrentPopup();
@@ -678,7 +718,7 @@ static void render_delete_branch_modal(AppState& state)
     }
 
     ImGui::Spacing();
-    ImGui::TextDisabled("Safe delete only — fails if branch has unmerged commits.");
+    wrapped_hint("Safe delete only — fails if branch has unmerged commits.");
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -699,7 +739,8 @@ static void render_delete_branch_modal(AppState& state)
     ImGui::EndDisabled();
 
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
+    if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)) ||
+        is_escape_pressed())
     {
         delete_branch_name.clear();
         ImGui::CloseCurrentPopup();
@@ -724,7 +765,7 @@ static void render_discard_modal(AppState& state)
     {
         ImGui::TextWrapped("Discard changes to %s?", pending_discard_path.c_str());
     }
-    ImGui::TextDisabled("New files are deleted. This can't be undone.");
+    wrapped_hint("New files are deleted. This can't be undone.");
     ImGui::Spacing();
 
     if (ImGui::Button("Discard", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)))
@@ -734,7 +775,7 @@ static void render_discard_modal(AppState& state)
     }
     ImGui::SameLine();
     if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape))
+        is_escape_pressed())
     {
         ImGui::CloseCurrentPopup();
     }
@@ -759,26 +800,28 @@ static void render_switch_modal(AppState& state)
         return;
     }
 
-    ImGui::TextWrapped("You have %d uncommitted change%s. Stash them before switching to %s?",
-        (int)state.repo.files.size(), state.repo.files.size() == 1 ? "" : "s",
+    bool is_one = state.repo.files.size() == 1;
+    ImGui::TextWrapped("You have %d uncommitted change%s. Stash %s before switching to %s?",
+        (int)state.repo.files.size(), is_one ? "" : "s", is_one ? "it" : "them",
         pending_checkout.name.c_str());
-    ImGui::TextDisabled("Switching anyway carries them over, or fails if they conflict.");
+    wrapped_hint(is_one ? "Switching anyway carries it over, or fails if it conflicts." :
+        "Switching anyway carries them over, or fails if they conflict.");
     ImGui::Spacing();
-    float width = scaled(DIALOG_BUTTON_WIDTH) * 1.3f;
-    if (ImGui::Button("Stash and switch", ImVec2(width, 0)))
+    ImVec2 width = ImVec2(0, 0); // fit the label
+    if (ImGui::Button("Stash and switch", width))
     {
         request_checkout(state, pending_checkout, RequestKind::STASH_AND_CHECKOUT);
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Switch anyway", ImVec2(width, 0)))
+    if (ImGui::Button("Switch anyway", width))
     {
         request_checkout(state, pending_checkout, RequestKind::CHECKOUT_BRANCH);
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
     if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape))
+        is_escape_pressed())
     {
         ImGui::CloseCurrentPopup();
     }
@@ -800,7 +843,7 @@ static void render_drop_stash_modal(AppState& state)
     }
     ImGui::SameLine();
     if (ImGui::Button("Cancel", ImVec2(scaled(DIALOG_BUTTON_WIDTH), 0)) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape))
+        is_escape_pressed())
     {
         ImGui::CloseCurrentPopup();
     }
@@ -2971,6 +3014,24 @@ static void handle_shortcuts(AppState& state)
     }
 }
 
+// Escape closes the innermost menu, picker or combo: keyboard navigation, which would, is off.
+// Dialogs close themselves (is_escape_pressed).
+static void close_popup_on_escape()
+{
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    if (g.OpenPopupStack.Size == 0 ||
+        !ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, ImGuiKeyOwner_Any))
+    {
+        return;
+    }
+    const ImGuiWindow* top = g.OpenPopupStack.back().Window;
+    if (top != nullptr && (top->Flags & ImGuiWindowFlags_Modal) != 0)
+    {
+        return;
+    }
+    ImGui::ClosePopupToLevel(g.OpenPopupStack.Size - 1, true);
+}
+
 void gui_render(AppState& state)
 {
     ui_scale = ImGui::GetStyle().FontScaleDpi;
@@ -2982,6 +3043,7 @@ void gui_render(AppState& state)
         is_first_frame = false;
     }
 
+    close_popup_on_escape();
     handle_shortcuts(state);
 
     open_requested_modals(state);
@@ -3037,4 +3099,5 @@ void gui_render(AppState& state)
     ImGui::EndChild();
 
     ImGui::End();
+    last_frame_popup_count = ImGui::GetCurrentContext()->OpenPopupStack.Size;
 }

@@ -39,9 +39,16 @@
 //   expect_git <args> | <op> <value>   check git's trimmed output
 //   write | append <path> <text> write a file, in the repository unless absolute ("quote" a
 //                                path with spaces); \n in text and expected values is a newline
+//   expect_file <path> <op> <value>  check a file's text (waits for it up to FIND_TIMEOUT_MS)
 //   remove <path>                delete a file (in the repository unless absolute)
 //   folder_answer <path>         answer the next folder picker with path
 //   window maximize | restore | minimize | size <w> <h> | dpi <dpi>
+//   expect_window maximized | minimized | normal
+//   hittest <x> <y> <area>       what Windows is told is under a client point (negative x
+//                                counts from the right edge): client, caption, top, topleft,
+//                                topright, min, max, close
+//   ncclick <min | max | close>  press and release a title row window button as Windows would
+//   ncdouble                     double-click the empty title row (maximize or restore)
 //   screenshot <file.bmp>
 //   echo <text>                  copy text to the report
 
@@ -968,6 +975,175 @@ static void play_window(HWND hwnd, const std::string& rest)
     pass();
 }
 
+struct HitArea
+{
+    const char* name;
+    LRESULT code;
+};
+
+static const HitArea HIT_AREAS[] = {
+    { "client", HTCLIENT },
+    { "caption", HTCAPTION },
+    { "top", HTTOP },
+    { "topleft", HTTOPLEFT },
+    { "topright", HTTOPRIGHT },
+    { "left", HTLEFT },
+    { "right", HTRIGHT },
+    { "min", HTMINBUTTON },
+    { "max", HTMAXBUTTON },
+    { "close", HTCLOSE },
+};
+
+static const char* hit_area_name(LRESULT code)
+{
+    for (const HitArea& area : HIT_AREAS)
+    {
+        if (area.code == code)
+        {
+            return area.name;
+        }
+    }
+    return "other";
+}
+
+// The screen point for a client point; a negative x counts from the right edge.
+static LPARAM screen_point(HWND hwnd, int x, int y)
+{
+    RECT client;
+    GetClientRect(hwnd, &client);
+    POINT point = { x < 0 ? client.right + x : x, y };
+    ClientToScreen(hwnd, &point);
+    return MAKELPARAM((short)point.x, (short)point.y);
+}
+
+static void play_hittest(HWND hwnd, const std::string& rest)
+{
+    std::vector<std::string> args = split_args(rest);
+    if (args.size() != 3)
+    {
+        fail("hittest needs <x> <y> <area>");
+        return;
+    }
+    LPARAM point = screen_point(hwnd, atoi(args[0].c_str()), atoi(args[1].c_str()));
+    LRESULT hit = SendMessageW(hwnd, WM_NCHITTEST, 0, point);
+    if (args[2] == hit_area_name(hit))
+    {
+        pass();
+    }
+    else
+    {
+        fail(std::string("got ") + hit_area_name(hit));
+    }
+}
+
+// Find the button by hit testing along the title row from the right, then send what Windows
+// sends for a click on it.
+static void play_ncclick(HWND hwnd, const std::string& rest)
+{
+    LRESULT wanted = HTNOWHERE;
+    for (const HitArea& area : HIT_AREAS)
+    {
+        if (rest == area.name)
+        {
+            wanted = area.code;
+        }
+    }
+    constexpr int ROW_Y = 12;
+    constexpr int STEP = 4;
+    constexpr int SEARCH_WIDTH = 400;
+    for (int x = -STEP; x > -SEARCH_WIDTH; x -= STEP)
+    {
+        LPARAM point = screen_point(hwnd, x, ROW_Y);
+        if (SendMessageW(hwnd, WM_NCHITTEST, 0, point) == wanted)
+        {
+            SendMessageW(hwnd, WM_NCMOUSEMOVE, (WPARAM)wanted, point);
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, (WPARAM)wanted, point);
+            SendMessageW(hwnd, WM_NCLBUTTONUP, (WPARAM)wanted, point);
+            pass();
+            return;
+        }
+    }
+    fail("no such button in the title row");
+}
+
+// Double-click the title row just left of the window buttons.
+static void play_ncdouble(HWND hwnd)
+{
+    constexpr int ROW_Y = 12;
+    constexpr int STEP = 4;
+    constexpr int SEARCH_WIDTH = 600;
+    for (int x = -STEP; x > -SEARCH_WIDTH; x -= STEP)
+    {
+        LPARAM point = screen_point(hwnd, x, ROW_Y);
+        if (SendMessageW(hwnd, WM_NCHITTEST, 0, point) == HTCAPTION)
+        {
+            // What DefWindowProc does with a caption double-click
+            SendMessageW(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION, point);
+            pass();
+            return;
+        }
+    }
+    fail("no caption in the title row");
+}
+
+// Read a whole file as text. Returns false if it can't be opened.
+static bool read_text_file(const std::string& path, std::string& text)
+{
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, to_wide(path).c_str(), L"rb") != 0 || file == nullptr)
+    {
+        return false;
+    }
+    char buffer[MAX_LINE];
+    size_t count = 0;
+    text.clear();
+    while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0)
+    {
+        text.append(buffer, count);
+    }
+    fclose(file);
+    return true;
+}
+
+// The file may be written by another process a moment later: retry until it matches.
+static void play_expect_file(const AppState& state, const std::string& rest)
+{
+    std::string path;
+    std::string op_and_value;
+    split_path(rest, path, op_and_value);
+    std::string text;
+    bool has_file = read_text_file(repo_file(state, path), text);
+    std::string op;
+    std::string expected;
+    split_command(op_and_value, op, expected);
+    bool is_known_op = false;
+    if (has_file && compare(trim(text), op, unescape(expected), is_known_op))
+    {
+        pass();
+    }
+    else if (has_file && !is_known_op)
+    {
+        fail("unknown op '" + op + "'");
+    }
+    else if (is_timed_out(FIND_TIMEOUT_MS))
+    {
+        fail(has_file ? "actual '" + shorten(trim(text)) + "'" : "no such file");
+    }
+}
+
+static void play_expect_window(HWND hwnd, const std::string& rest)
+{
+    const char* actual = IsIconic(hwnd) ? "minimized" : IsZoomed(hwnd) ? "maximized" : "normal";
+    if (rest == actual)
+    {
+        pass();
+    }
+    else
+    {
+        fail(std::string("window is ") + actual);
+    }
+}
+
 static void play_command(AppState& state, HWND hwnd)
 {
     std::string line = driver.lines[driver.line];
@@ -1017,7 +1193,8 @@ static void play_command(AppState& state, HWND hwnd)
     {
         play_expect(state, rest);
     }
-    else if (command.rfind("expect_", 0) == 0 && command != "expect_git")
+    else if (command.rfind("expect_", 0) == 0 && command != "expect_git" &&
+        command != "expect_window" && command != "expect_file")
     {
         play_item_check(command, rest);
     }
@@ -1082,6 +1259,26 @@ static void play_command(AppState& state, HWND hwnd)
     else if (command == "window")
     {
         play_window(hwnd, rest);
+    }
+    else if (command == "expect_file")
+    {
+        play_expect_file(state, rest);
+    }
+    else if (command == "expect_window")
+    {
+        play_expect_window(hwnd, rest);
+    }
+    else if (command == "hittest")
+    {
+        play_hittest(hwnd, rest);
+    }
+    else if (command == "ncclick")
+    {
+        play_ncclick(hwnd, rest);
+    }
+    else if (command == "ncdouble")
+    {
+        play_ncdouble(hwnd);
     }
     else if (command == "screenshot")
     {
@@ -1192,6 +1389,24 @@ bool driver_take_folder_answer(std::string& folder)
 bool driver_is_finished()
 {
     return driver.is_finished;
+}
+
+void driver_on_quit()
+{
+    if (!driver.is_running)
+    {
+        return;
+    }
+    while (driver.line < (int)driver.lines.size() && driver.lines[driver.line].empty())
+    {
+        driver.line++;
+    }
+    if (driver.line < (int)driver.lines.size())
+    {
+        report_line("FAIL ", driver.lines[driver.line] + "  -- the app quit first");
+        driver.failures++;
+    }
+    finish();
 }
 
 #endif

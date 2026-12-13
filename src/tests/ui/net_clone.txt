@@ -1,0 +1,16 @@
+# Needs the internet (run.ps1 skips net_* unless named): clone and fetch over HTTPS
+click File
+click Clone Repository...
+expect popups ~ Clone Repository
+click ##cloneurl
+type https://github.com/RoyalPizza/surume.git
+click ##clonefolder
+type {work}
+click Clone
+wait
+expect repo = surume
+expect status =
+expect upstream = origin/main
+key ctrl+shift+T
+wait
+expect status =

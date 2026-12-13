@@ -1081,8 +1081,9 @@ static void window_shutdown(Window& window)
 // Shell
 // -------------------------------------------------------------------------
 
-// A scripted UI run (--drive) mustn't open Explorer, terminals or editors: log what was asked
-// for instead. Returns true when the action is skipped.
+// A scripted UI run (--drive) mustn't open Explorer or terminals: log what was asked for
+// instead. (The editor still runs: a script sets a stand-in one.) Returns true when the
+// action is skipped.
 static bool is_shell_skipped(const char* action, const std::string& path)
 {
 #ifdef SURUME_TOOLS
@@ -1170,10 +1171,6 @@ static bool pick_folder(HWND parent, const wchar_t* title, const std::string& st
 static void open_in_editor(AppState& state, const std::string& path)
 {
     LOG_INFO("open_in_editor '%s'", path.c_str());
-    if (is_shell_skipped("open_in_editor", path))
-    {
-        return;
-    }
     const std::string& editor = state.settings.editor_path;
     HINSTANCE result;
     if (editor.empty())
@@ -2654,6 +2651,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         }
     }
 
+#ifdef SURUME_TOOLS
+    driver_on_quit();
+#endif
     jobs_stop();
     if (!persistence_save(state, app_data_dir))
     {

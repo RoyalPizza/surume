@@ -1,0 +1,39 @@
+# The title row: what Windows is told is where, the window buttons, double-click, and close
+open {repo}
+wait
+window restore
+frames 5
+# Menus are the app's; the icon and the empty middle drag; the top edge resizes
+hittest 50 16 client
+hittest 10 16 caption
+hittest 700 16 caption
+hittest 400 1 top
+hittest 2 1 topleft
+hittest -2 1 topright
+hittest 400 60 client
+hittest -20 16 close
+hittest -70 16 max
+hittest -120 16 min
+ncclick max
+frames 5
+expect_window maximized
+# Maximized: no resize band at the top, the button restores
+hittest 400 1 caption
+hittest -20 1 close
+ncclick max
+frames 5
+expect_window normal
+ncdouble
+frames 5
+expect_window maximized
+ncdouble
+frames 5
+expect_window normal
+ncclick min
+frames 5
+expect_window minimized
+window restore
+frames 5
+expect_window normal
+expect_item ##summary
+ncclick close
