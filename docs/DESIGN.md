@@ -40,7 +40,10 @@ As of 2026-12-13. Task IDs refer to `TASKS.md`.
 | Settings window | Done |
 | Settings that take effect (Git path, default folder) | Done |
 | Themes from dev-standards: Matsuri (default), Graphite, Daylight, Washi | Done (F24) |
-| Plain-language errors with a details toggle | Not started (F26) |
+| Plain-language errors with a details toggle | Done |
+| Conflict handling: continue or abort a merge, rebase, cherry-pick or revert; mark resolved | Done |
+| Clone by URL | Done |
+| External editor, confirmation settings | Done |
 | Keyboard shortcuts, context menus | Done |
 
 ## Product Goals
@@ -71,7 +74,7 @@ As of 2026-12-13. Task IDs refer to `TASKS.md`.
 
 ### Open a Repository
 
-The current repository is shown as a button in the header bar. Clicking it opens a popup listing recent repositories; switching is a single click. An "Open..." entry at the bottom opens a folder dialog. There is no clone in the first version: Surume opens existing local repositories only.
+The current repository is shown as a button in the header bar. Clicking it opens a popup listing recent repositories; switching is a single click. An "Open..." entry at the bottom opens a folder dialog. File > Clone Repository clones by URL into a chosen folder and opens the result.
 
 Only repository root folders are accepted. Validation uses `git rev-parse --show-toplevel`, not a `.git` check. A folder outside any work tree, or a subfolder of one, is rejected with a clear error and not added to the recent list.
 
@@ -147,7 +150,7 @@ Remote selection:
 
 Network operations show what is running next to the button (which becomes Cancel), can be cancelled, and have no fixed timeout.
 
-**Conflicts (minimum).** Full conflict handling (mark resolved, continue, abort) comes later. In the first version, when a pull or stash restore leaves conflicts, conflicted files show a distinct badge and the app explains that the merge must be finished in an editor or the terminal.
+**Conflicts.** Conflicted files show a distinct badge. While a merge, rebase, cherry-pick or revert is in progress, a banner above the file list says so, with Continue (enabled once nothing is conflicted) and Abort. Conflicts are edited in the user's editor; a conflicted file's right-click menu has Open in editor and Mark as resolved. The plain Commit button is off during the operation.
 
 ### Auto-Fetch
 
@@ -198,8 +201,8 @@ With no repository open, the right pane shows one primary action, `Open reposito
 - Default folder for the open dialog.
 - Auto-fetch enabled and interval.
 - Theme: Matsuri (default), Graphite, Daylight or Washi, from `dev-standards/themes`.
-- External editor path (not built yet, F25).
-- Confirmation preferences for destructive actions (not built yet, F25).
+- External editor path.
+- Confirmation before discarding changes and before discarding a stash.
 
 Settings save as soon as they change.
 
@@ -207,8 +210,6 @@ Settings save as soon as they change.
 
 Deliberately out of the first version, in rough priority order:
 
-- Conflict handling: mark resolved, continue or abort a merge or rebase.
-- Clone by URL.
 - Branch graph in History.
 - GitHub (or other host) integration: sign-in, browse repositories, pull requests.
 - Syntax highlighting, side-by-side and word-level diffs.

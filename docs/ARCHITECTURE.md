@@ -107,6 +107,8 @@ Current:
 - Stash: `git stash push --include-untracked`, `git stash list`, `git stash show -p`, `git stash pop`, `git stash drop`
 - History details: `git show -s --format=...`, `git show --name-status -z -M`, `git show <commit> -- <path>`
 - Partial commits: `git apply --cached --recount` with a patch of the selected lines, after the ticked whole files are added
+- Conflicts: `git rev-parse --absolute-git-dir` plus `MERGE_HEAD`, `rebase-merge`/`rebase-apply`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` to find an operation in progress; `git add` to mark resolved; `git commit --no-edit` or `git -c core.editor=true <rebase|cherry-pick|revert> --continue`; `git <operation> --abort`
+- Clone: `git clone -- <url> <folder>` (a cancellable network command)
 - Sync: `git remote`, `git fetch <remote>`, `git pull` (`--no-rebase` unless `pull.rebase` is set), `git push <remote> HEAD:refs/heads/<upstream branch>`, `git push -u <remote> <branch>` to publish
 
 ## Partial Commits
@@ -128,12 +130,7 @@ The patch is applied to the freshly reset index with `git apply --cached`. The w
 
 ## Error Handling
 
-Planned (F26): errors shown in plain language with Git's raw output behind a details toggle. Today the status line shows a short prefix plus Git's error text. Examples of the planned wording:
-
-- "This branch has no upstream branch."
-- "Pull could not complete because there are merge conflicts."
-- "Authentication failed while contacting the remote."
-- "Git is not installed or could not be found."
+Errors show at the bottom of the right pane: the action that failed plus a plain-language explanation from `git_explain_error` (a table of known messages: authentication, unreachable remote, rejected push, conflicts, local changes in the way, missing identity, `index.lock`, ...), or Git's first line when the failure isn't a known one. Git's full output is behind a Details toggle; an x dismisses the message.
 
 ## Persistence
 
@@ -156,7 +153,7 @@ Files are opened with wide-character APIs so non-ASCII user folders work, and se
 `build.bat test` builds `bin\surume_tests.exe` from `src\tests\` plus the non-GUI modules (`git`, `persistence`, `log`) and runs it. It returns non-zero if any check fails.
 
 - The tests create throwaway repositories under `%TEMP%\surume tests ë日\` (non-ASCII and spaces on purpose) and delete the folder afterwards.
-- Covered (98 checks): sync (publish, push, fetch, pull against a local bare repository, picking the remote, cancel), partial-commit patches, repository root validation, command-line quoting and UTF-8 round trips through commit messages, status parsing (renames, non-ASCII and quoted names, conflicts, ahead/behind), diffs of untracked files, branch and log parsing, branch create/switch/delete, commit selection, amend, discard, stash, commit details, and settings persistence (including theme) in a non-ASCII folder.
+- Covered (111 checks): sync and clone (publish, push, fetch, pull, clone against a local bare repository, picking the remote, cancel), partial-commit patches, continuing and aborting a merge, error explanations, repository root validation, command-line quoting and UTF-8 round trips through commit messages, status parsing (renames, non-ASCII and quoted names, conflicts, ahead/behind), diffs of untracked files, branch and log parsing, branch create/switch/delete, commit selection, amend, discard, stash, commit details, and settings persistence (including theme) in a non-ASCII folder.
 - Add a test with every new Git feature.
 - Debug builds take `--screenshot <file.bmp> [--theme <key>] [--select <changed file>]`: draw 90 frames, save the last one from the back buffer, and quit. It works while the PC is locked, when screen capture only sees a blank window.
 - Manual QA against repositories with: a clean tree, untracked files, deleted and renamed files, merge conflicts, detached `HEAD`, no remote, ahead/behind state, and a very large change set.

@@ -16,12 +16,12 @@ Each task has a permanent ID: a group letter and a number, like `G3`. New tasks 
 
 ## Next
 
-Status (2026-12-13): every Features: v1 task, bug and improvement is done. What's left before the release is hands-on testing with a mouse and a real remote (see below); after it, Features: later.
+Status (2026-12-13): every Features: v1 task, bug and improvement is done, and of Features: later so are F19, F20, F25 and F26. What's left before the release is hands-on testing with a mouse and a real remote (see below). Still open: F21 branch graph, F22 host integration (needs a decision, see the task), F23 syntax highlighting.
 
 Working notes:
 
-- `build.bat test` runs 98 checks against throwaway repos (sync uses a local bare repository as the remote). Add a test with each Git feature.
-- Things only a real mouse can test, never exercised yet: the title row (drag, double-click, resize from the top, snap layouts on maximize, the window buttons), line and hunk checkboxes and the mixed file checkbox, the sync button against a real remote with credentials (and Cancel during a push), the publish remote picker, removing a recent repository, the branch and commit right-click menus, Ctrl+Enter from the message box, the file right-click menu, the discard and stash confirmations, the "Switch Branch" stash prompt, and the amend checkbox flow.
+- `build.bat test` runs 111 checks against throwaway repos (sync uses a local bare repository as the remote). Add a test with each Git feature.
+- Things only a real mouse can test, never exercised yet: the title row (drag, double-click, resize from the top, snap layouts on maximize, the window buttons), line and hunk checkboxes and the mixed file checkbox, the sync button against a real remote with credentials (and Cancel during a push), the publish remote picker, clone (Browse, Cancel), the conflict banner's Continue and Abort, Mark as resolved, Open in Editor, the error Details toggle, removing a recent repository, the branch and commit right-click menus, Ctrl+Enter from the message box, the file right-click menu, the discard and stash confirmations, the "Switch Branch" stash prompt, and the amend checkbox flow.
 - `bin\surume.exe --screenshot out.bmp --theme washi` (debug build) saves what the app draws, even with the PC locked.
 - Python edits to C++ containing backslashes break when passed through a bash heredoc. Write the script to a file first.
 
@@ -75,13 +75,13 @@ Working notes:
 
 ## Features: later
 
-- [ ] F19 Conflict handling: mark files resolved, continue or abort a merge or rebase.
-- [ ] F20 Clone by URL.
+- [x] F19 Conflict handling: a banner while a merge, rebase, cherry-pick or revert is in progress, with Continue (once nothing is conflicted) and Abort; Mark as resolved on conflicted files. Plain commits are blocked during the operation (committing resets the index).
+- [x] F20 Clone by URL: File > Clone Repository (Ctrl+Shift+O), cancellable, opens the clone.
 - [ ] F21 Branch graph in History.
-- [ ] F22 GitHub (or other host) integration: sign-in, browse repositories, pull requests.
+- [ ] F22 GitHub (or other host) integration: sign-in, browse repositories, pull requests. Note: DESIGN.md's Product Goals say no accounts or host-specific APIs; decide before building.
 - [ ] F23 Syntax highlighting, side-by-side and word-level diffs.
-- [ ] F25 Settings for an external editor path and confirmation preferences for destructive actions (listed in DESIGN.md, Settings).
-- [ ] F26 Plain-language error messages with Git's raw output behind a details toggle (ARCHITECTURE.md, Error Handling).
+- [x] F25 External editor setting (Open in Editor, Ctrl+Shift+A; a file's right-click menu) and confirmation preferences for discarding changes and stashes.
+- [x] F26 Plain-language error messages for known Git failures, Git's output behind Details, dismissable.
 
 ## Improvements
 
