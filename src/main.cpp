@@ -1289,6 +1289,7 @@ static void apply_open_repo(AppState& state, const JobResult& result)
     state.selected_file_path.clear();
     clear_diff(state.diff);
     state.status_message.clear();
+    state.status_details.clear();
     state.unticked_paths.clear();
     state.line_selections.clear();
     state.selected_stash_ref.clear();
@@ -1301,6 +1302,12 @@ static void apply_open_repo(AppState& state, const JobResult& result)
     push_request(state, RequestKind::SAVE_SETTINGS);
     LOG_INFO("open_repo: name='%s' branch='%s'", state.active_repo_name.c_str(),
         state.repo.head.name.c_str());
+}
+
+static std::string first_line(const std::string& text)
+{
+    size_t end = text.find('\n');
+    return end == std::string::npos ? text : text.substr(0, end);
 }
 
 static const char* failure_prefix(JobKind kind)
@@ -1358,6 +1365,7 @@ static void apply_result(AppState& state, const JobResult& result)
             if (!result.is_success)
             {
                 state.status_message = result.error;
+                state.status_details.clear();
             }
             return;
 
@@ -1372,6 +1380,7 @@ static void apply_result(AppState& state, const JobResult& result)
                 // With git working, a failed restore means the repository is really gone
                 state.restore_repo.clear();
                 state.status_message = result.error;
+                state.status_details.clear();
             }
             // Without git every open fails; keep the message that says so, and keep
             // remembering the repository for the next launch
@@ -1464,6 +1473,7 @@ static void apply_result(AppState& state, const JobResult& result)
         if (!result.is_success)
         {
             state.status_message = result.error;
+            state.status_details.clear();
         }
         return;
     }
@@ -1471,6 +1481,7 @@ static void apply_result(AppState& state, const JobResult& result)
     if (result.is_cancelled)
     {
         state.status_message.clear();
+        state.status_details.clear();
         return;
     }
     if (result.is_automatic && !result.is_success)
@@ -1483,6 +1494,7 @@ static void apply_result(AppState& state, const JobResult& result)
     if (result.is_success)
     {
         state.status_message.clear();
+        state.status_details.clear();
         if (result.kind == JobKind::COMMIT)
         {
             clear_commit_text(state);
@@ -1492,7 +1504,11 @@ static void apply_result(AppState& state, const JobResult& result)
     }
     else
     {
-        state.status_message = failure_prefix(result.kind) + result.error;
+        // Plain language when the failure is a known one, Git's text behind Details
+        std::string explanation = git_explain_error(result.error);
+        state.status_message = failure_prefix(result.kind) +
+            (explanation.empty() ? first_line(result.error) : explanation);
+        state.status_details = result.error;
     }
 }
 
@@ -1729,6 +1745,7 @@ static void handle_request(AppState& state, const Request& request, Window& wind
             if (!persistence_save(state, app_data_dir))
             {
                 state.status_message = "Could not save settings to " + app_data_dir;
+                state.status_details.clear();
             }
             break;
 
@@ -1759,6 +1776,7 @@ static void handle_request(AppState& state, const Request& request, Window& wind
             if (!persistence_save(state, app_data_dir))
             {
                 state.status_message = "Could not save the recent list to " + app_data_dir;
+                state.status_details.clear();
             }
             break;
 

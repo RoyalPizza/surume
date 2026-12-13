@@ -399,6 +399,18 @@ static void test_partial_commit(const std::string& root)
         "partial: nothing selected builds no patch");
 }
 
+// Known Git failures get a plain explanation; unknown ones don't.
+static void test_explain_error()
+{
+    check(git_explain_error("fatal: Authentication failed for 'https://x/'") ==
+        "Authentication failed while contacting the remote.", "authentication is explained");
+    std::string rejected = git_explain_error(" ! [rejected]   main -> main (fetch first)");
+    check(rejected.find("Pull first") != std::string::npos, "a rejected push says to pull first");
+    check(git_explain_error("CONFLICT (content): Merge conflict in a.txt").find("conflicts") !=
+        std::string::npos, "conflicts are explained");
+    check(git_explain_error("fatal: something new").empty(), "unknown failures stay unexplained");
+}
+
 static void test_conflict(const std::string& root)
 {
     std::string repo = create_repo(root, "conflict");
@@ -720,6 +732,7 @@ int main()
     test_branches_and_log(root);
     test_ahead_behind(root);
     test_sync(root);
+    test_explain_error();
     test_partial_commit(root);
     test_conflict(root);
     test_commit_paths(root);

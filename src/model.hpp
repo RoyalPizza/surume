@@ -253,8 +253,10 @@ struct AppState
     bool is_about_modal_requested = false;
     bool is_settings_modal_requested = false;
 
-    // Last error shown to the user; empty when there is nothing to show
+    // Last error shown to the user; empty when there is nothing to show. status_details holds
+    // Git's own output behind it, for the Details toggle (empty when there is none).
     std::string status_message;
+    std::string status_details;
 
     TitleBar title_bar;
 };

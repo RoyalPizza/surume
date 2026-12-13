@@ -6,6 +6,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -1462,6 +1463,60 @@ bool git_load_snapshot(const std::string& repo_path, RepoSnapshot& snapshot)
         snapshot.head.ahead, snapshot.head.behind, (int)snapshot.branches.size(),
         (int)snapshot.files.size(), (int)snapshot.commits.size());
     return true;
+}
+
+// Known failures by a piece of Git's message, first match wins. Lowercase; matched against the
+// lowercased error text.
+struct ErrorExplanation
+{
+    const char* pattern;
+    const char* explanation;
+};
+
+constexpr ErrorExplanation ERROR_EXPLANATIONS[] = {
+    { "authentication failed", "Authentication failed while contacting the remote." },
+    { "could not read username", "The remote asked for a username and password. Sign in "
+        "with Git's credential manager, then try again." },
+    { "terminal prompts disabled", "The remote asked for a username and password. Sign in "
+        "with Git's credential manager, then try again." },
+    { "permission denied (publickey)", "The remote refused your SSH key." },
+    { "repository not found", "The remote repository was not found, or you don't have "
+        "access to it." },
+    { "could not resolve host", "Could not reach the remote. Check your network connection." },
+    { "failed to connect", "Could not reach the remote. Check your network connection." },
+    { "has no upstream branch", "This branch has no upstream branch." },
+    { "[rejected]", "The remote has commits you don't have. Pull first, then push." },
+    { "non-fast-forward", "The remote has commits you don't have. Pull first, then push." },
+    { "automatic merge failed", "Pull could not complete because there are merge "
+        "conflicts. Finish the merge, then commit." },
+    { "conflict", "There are merge conflicts. Finish the merge, then commit." },
+    { "would be overwritten", "Your local changes would be overwritten. Commit or stash "
+        "them first." },
+    { "not fully merged", "The branch has commits that aren't merged anywhere else, so it "
+        "wasn't deleted." },
+    { "please tell me who you are", "Git doesn't know your name and email yet. Set "
+        "user.name and user.email in Git's configuration." },
+    { "index.lock", "Another Git process is working in this repository. Wait for it, or "
+        "delete .git\\index.lock if none is running." },
+    { "nothing to commit", "There is nothing to commit." },
+    { "nothing added to commit", "There is nothing to commit." },
+};
+
+std::string git_explain_error(const std::string& error_text)
+{
+    std::string lower = error_text;
+    for (char& c : lower)
+    {
+        c = (char)tolower((unsigned char)c);
+    }
+    for (const ErrorExplanation& entry : ERROR_EXPLANATIONS)
+    {
+        if (lower.find(entry.pattern) != std::string::npos)
+        {
+            return entry.explanation;
+        }
+    }
+    return "";
 }
 
 std::string git_error_text(const GitResult& result)

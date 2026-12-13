@@ -168,6 +168,10 @@ bool git_build_partial_patch(const std::string& diff, const std::vector<DiffLine
 // fails (the repository is unusable); lists are left empty for any other query that fails.
 bool git_load_snapshot(const std::string& repo_path, RepoSnapshot& snapshot);
 
+// A plain-language explanation of a known Git failure (authentication, conflicts, a rejected
+// push, ...) from its error text, or empty when it isn't one Surume recognizes.
+std::string git_explain_error(const std::string& error_text);
+
 // The message to show for a failed command: stderr, or stdout when stderr is empty (some
 // failures, like "nothing to commit", are reported on stdout). Trimmed.
 std::string git_error_text(const GitResult& result);

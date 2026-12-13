@@ -31,6 +31,7 @@ constexpr float EMPTY_STATE_BUTTON_WIDTH = 200.0f;
 constexpr float EMPTY_HINT_Y_FRACTION = 0.45f;
 constexpr float STATUS_MESSAGE_MARGIN_X = 8.0f;
 constexpr float STATUS_MESSAGE_MARGIN_BOTTOM = 4.0f;
+constexpr float STATUS_DETAILS_HEIGHT = 140.0f; // Git's output under an error
 constexpr float COMMIT_INFO_FRACTION = 0.35f; // share of the History pane for commit info
 constexpr size_t LARGE_DIFF_BYTES = 4 * 1024 * 1024; // placeholder above this
 constexpr float BYTES_PER_MEGABYTE = 1024.0f * 1024.0f;
@@ -97,6 +98,7 @@ static bool is_discard_modal_requested = false;
 static BranchInfo pending_checkout;         // branch to switch to after the stash prompt
 static bool is_switch_modal_requested = false;
 static bool is_publish_remote_popup_requested = false;
+static bool is_status_details_open = false;
 static bool is_drop_stash_modal_requested = false;
 static NavMode shown_nav_mode = NavMode::CHANGES;
 static bool should_scroll_to_selection = false; // set by arrow keys; the row scrolls into view
@@ -2468,6 +2470,60 @@ static void render_stash_pane(AppState& state)
         "##stashdiff", nullptr);
 }
 
+// The last error at the bottom of the right pane, with Git's own output behind Details and an
+// x to dismiss it.
+static void render_status_message(AppState& state, ImVec2 available)
+{
+    if (state.status_message.empty())
+    {
+        return;
+    }
+    if (state.status_details.empty() || state.status_details == state.status_message)
+    {
+        is_status_details_open = false;
+    }
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float line_height = ImGui::GetFrameHeightWithSpacing();
+    float details_height = is_status_details_open ? scaled(STATUS_DETAILS_HEIGHT) : 0.0f;
+    float margin_x = scaled(STATUS_MESSAGE_MARGIN_X);
+    float top = available.y - line_height - details_height - scaled(STATUS_MESSAGE_MARGIN_BOTTOM);
+    ImGui::SetCursorPos(ImVec2(margin_x, top));
+    ImGui::BeginChild("##status", ImVec2(available.x - margin_x * 2.0f,
+        line_height + details_height), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+
+    if (ImGui::SmallButton("x"))
+    {
+        state.status_message.clear();
+        state.status_details.clear();
+        is_status_details_open = false;
+    }
+    ImGui::SameLine();
+    bool has_details = !state.status_details.empty() &&
+        state.status_details != state.status_message;
+    if (has_details)
+    {
+        if (ImGui::SmallButton(is_status_details_open ? "Hide details" : "Details"))
+        {
+            is_status_details_open = !is_status_details_open;
+        }
+        ImGui::SameLine();
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(theme_colors().error_text, "%s", state.status_message.c_str());
+
+    if (is_status_details_open)
+    {
+        ImGui::PushFont(mono_font(), 0.0f);
+        ImGui::InputTextMultiline("##statusdetails", (char*)state.status_details.c_str(),
+            state.status_details.size() + 1,
+            ImVec2(-FLT_MIN, details_height - style.ItemSpacing.y),
+            ImGuiInputTextFlags_ReadOnly);
+        ImGui::PopFont();
+    }
+    ImGui::EndChild();
+}
+
 static void render_right_content(AppState& state)
 {
     ImVec2 available = ImGui::GetContentRegionAvail();
@@ -2503,13 +2559,7 @@ static void render_right_content(AppState& state)
         render_diff_or_placeholder(state.diff, available, "##diffview", pick_state);
     }
 
-    if (!state.status_message.empty())
-    {
-        float line_height = ImGui::GetTextLineHeightWithSpacing();
-        ImGui::SetCursorPos(ImVec2(scaled(STATUS_MESSAGE_MARGIN_X),
-            available.y - line_height - scaled(STATUS_MESSAGE_MARGIN_BOTTOM)));
-        ImGui::TextColored(theme_colors().error_text, "%s", state.status_message.c_str());
-    }
+    render_status_message(state, available);
 }
 
 // -------------------------------------------------------------------------
