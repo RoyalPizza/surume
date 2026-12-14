@@ -1289,7 +1289,11 @@ static void render_recent_repo(AppState& state, int index)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, theme_colors().error_text);
     }
-    float remove_width = ImGui::GetFrameHeight();
+    // Exactly the SmallButton plus the gap before it; any less and the auto-sizing popup
+    // grows by the difference every frame.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float remove_width = ImGui::CalcTextSize("x").x + style.FramePadding.x * 2.0f +
+        style.ItemSpacing.x;
     bool is_clicked = ImGui::Selectable(label, is_active, ImGuiSelectableFlags_AllowOverlap,
         ImVec2(ImGui::GetContentRegionAvail().x - remove_width, 0));
     if (has_problem)
